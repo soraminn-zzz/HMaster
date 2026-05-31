@@ -1,0 +1,13 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "GGMasterRe",
+  "outputfilename": "GGMasterRe",
+  "frontend:install": "npm install",
+  "frontend:build": "npm run build",
+  "frontend:dev:watcher": "npm run dev",
+  "frontend:dev:serverUrl": "auto",
+  "author": {
+    "name": "soraminn-zzz",
+    "email": "soracoco10031219@gmail.com"
+  }
+}
