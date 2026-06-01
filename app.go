@@ -2,16 +2,25 @@ package main
 
 import (
 	"context"
-	"fmt"
+	"runtime"
 	"time"
 )
 
 // App struct
 type App struct {
-	ctx context.Context
+	ctx          context.Context
+	cancelRepeat context.CancelFunc
 }
 
-// NewApp creates a new App application struct
+var keyScanCode = map[string]uint16{
+	"a":     0x1E,
+	"b":     0x30,
+	"space": 0x39,
+	"enter": 0x1c,
+	"shift": 0x2A,
+	"ctrl":  0x1D,
+}
+
 func NewApp() *App {
 	return &App{}
 }
@@ -20,16 +29,55 @@ func NewApp() *App {
 // so we can call the runtime methods
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+}
+
+func (a *App) TriggerKeyPress(codeName string) {
+	scanCode, exists := keyScanCode[codeName]
+	if !exists {
+		println("Key not found")
+		return
+	}
+
+	println("Trigger Key Press")
+	time.Sleep(3 * time.Second)
+	SimulateKeyPress(scanCode)
+}
+
+func (a *App) StartRepeat(codeName string) {
+	if a.cancelRepeat != nil {
+		return
+	}
+
+	println("Start Repeat")
+	scanCode, exists := keyScanCode[codeName]
+	if !exists {
+		println("Key not found")
+		return
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	a.cancelRepeat = cancel
 
 	go func() {
-		time.Sleep(3 * time.Second)
-		print("キー入力をシミュレートします")
-		SimulateKeyPress()
-		println("実行完了")
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+
+		for {
+			select {
+			case <-ctx.Done():
+				println("Stop Repeat")
+				return
+			case <-time.After(3 * time.Second):
+				println("Repeat Now")
+				SimulateKeyPress(scanCode)
+			}
+		}
 	}()
 }
 
-// Greet returns a greeting for the given name
-func (a *App) Greet(name string) string {
-	return fmt.Sprintf("Hello %s, It's show time!", name)
+func (a *App) StopRepeat() {
+	if a.cancelRepeat != nil {
+		a.cancelRepeat()
+		a.cancelRepeat = nil
+	}
 }

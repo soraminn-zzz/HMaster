@@ -24,11 +24,11 @@ type INPUT struct {
 	_    [8]byte
 }
 
-func SimulateKeyPress() {
+func SimulateKeyPress(scanCode uint16) {
 	var input INPUT
 	input.Type = 1
 
-	input.KI.ScanCode = 0x1E
+	input.KI.ScanCode = scanCode
 	input.KI.Flags = 0x0008
 
 	_, _, _ = ProcSendInput.Call(
