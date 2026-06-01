@@ -24,19 +24,22 @@ type INPUT struct {
 	_    [8]byte
 }
 
-func SimulateKeyPress(scanCode uint16) {
+func SimulateKeyDown(scanCode uint16) {
 	var input INPUT
 	input.Type = 1
-
 	input.KI.ScanCode = scanCode
 	input.KI.Flags = 0x0008
-
 	_, _, _ = ProcSendInput.Call(
 		uintptr(1),
 		uintptr(unsafe.Pointer(&input)),
 		uintptr(unsafe.Sizeof(input)),
 	)
+}
 
+func SimulateKeyUp(scanCode uint16) {
+	var input INPUT
+	input.Type = 1
+	input.KI.ScanCode = scanCode
 	input.KI.Flags = 0x0008 | 0x0002
 	_, _, _ = ProcSendInput.Call(
 		uintptr(1),

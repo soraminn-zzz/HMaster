@@ -10,6 +10,7 @@ import (
 type App struct {
 	ctx          context.Context
 	cancelRepeat context.CancelFunc
+	cancelHold   context.CancelFunc
 }
 
 var keyScanCode = map[string]uint16{
@@ -29,18 +30,6 @@ func NewApp() *App {
 // so we can call the runtime methods
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
-}
-
-func (a *App) TriggerKeyPress(codeName string) {
-	scanCode, exists := keyScanCode[codeName]
-	if !exists {
-		println("Key not found")
-		return
-	}
-
-	println("Trigger Key Press")
-	time.Sleep(3 * time.Second)
-	SimulateKeyPress(scanCode)
 }
 
 func (a *App) StartRepeat(codeName string) {
@@ -69,9 +58,35 @@ func (a *App) StartRepeat(codeName string) {
 				return
 			case <-time.After(3 * time.Second):
 				println("Repeat Now")
-				SimulateKeyPress(scanCode)
+				SimulateKeyDown(scanCode)
+				SimulateKeyUp(scanCode)
 			}
 		}
+	}()
+}
+
+func (a *App) StartHold(codeName string) {
+	if a.cancelHold != nil {
+		return
+	}
+	println("Start Hold")
+	scanCode, exists := keyScanCode[codeName]
+	if !exists {
+		println("Key not found")
+		return
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	a.cancelHold = cancel
+
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+
+		SimulateKeyDown(scanCode)
+		<-ctx.Done()
+		println("Stop Hold")
+		SimulateKeyUp(scanCode)
 	}()
 }
 
@@ -79,5 +94,12 @@ func (a *App) StopRepeat() {
 	if a.cancelRepeat != nil {
 		a.cancelRepeat()
 		a.cancelRepeat = nil
+	}
+}
+
+func (a *App) StopHold() {
+	if a.cancelHold != nil {
+		a.cancelHold()
+		a.cancelHold = nil
 	}
 }

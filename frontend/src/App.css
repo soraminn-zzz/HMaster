@@ -9,11 +9,13 @@
     --border-color: #2d2d34;  /* 境界線の色 */
 
     --color-blue: #3b82f6;     /* 控えめなアクセント用ブルー */
+    --color-blue-active: #1d4ed8; /* 長押し固定中のディープブルー */
     --color-red: #ef4444;      /* 緊急停止用のレッド */
     --text-primary: #e2e8f0;
     --text-muted: #64748b;
 }
 
+/* アプリ全体の高さを画面の100%に固定し、縦伸びに対応させる */
 html, body, #root {
     height: 100%;
     margin: 0;
@@ -29,12 +31,12 @@ body {
 }
 
 /* ==========================================================================
-   2. レイアウト構造
+   2. レイアウト構造（可変ウインドウ追従型）
    ========================================================================== */
 .app-container {
-    width: calc(100% - 40px);
-    max-width: 1200px;
-    height: calc(100% - 40px); /* ★縦幅も画面サイズに追従させる */
+    width: calc(100% - 40px);   /* 左右に 20px ずつの余白を残して横に広げる */
+    max-width: 1200px;          /* 横方向の広がりすぎを防ぐ上限 */
+    height: calc(100% - 40px); /* 縦幅も画面サイズに100%追従させる */
 
     margin: 20px auto;
     padding: 20px;
@@ -42,10 +44,10 @@ body {
     border: 1px solid var(--border-color);
     border-radius: 8px;
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
-    box-sizing: border-box;    /* ★サイズ計算のズレを防ぐ */
+    box-sizing: border-box;
 
-    display: flex;             /* ★中身を縦に伸ばせるようにする */
-    flex-direction: column;    /* ★同上 */
+    display: flex;             /* 中身を縦に引き伸ばすための設定 */
+    flex-direction: column;
 }
 
 .app-header {
@@ -77,32 +79,32 @@ body {
 
 .dashboard-grid {
     display: grid;
-    grid-template-columns: 1.4fr 1fr;
+    grid-template-columns: 1.4fr 1fr; /* 左右の幅の比率 */
     gap: 20px;
-    flex: 1;       /* ★余った縦幅をすべて使い切る */
-    min-height: 0; /* ★縦幅の計算崩れを防ぐ魔法の1行 */
+    flex: 1;       /* ヘッダー以外の残りの縦幅をすべて使い切る */
+    min-height: 0; /* 縦幅の計算崩れを防ぐ設定 */
 }
 
 .left-column, .right-column {
     display: flex;
     flex-direction: column;
     gap: 20px;
-    height: 100%;  /* ★高さを100%にする */
+    height: 100%;  /* 高さを100%にして縦に伸ばす */
 }
 
 /* ==========================================================================
-   3. 各種パネル要素
+   3. 各種パネル要素（余白自動吸収型）
    ========================================================================== */
 .panel-box {
     background: rgba(255, 255, 255, 0.01);
     border: 1px solid var(--border-color);
     border-radius: 6px;
     padding: 15px;
-    box-sizing: border-box; /* ★サイズ計算のズレを防ぐ */
+    box-sizing: border-box;
 
-    flex: 1;                /* ★余白に合わせて縦に自動で伸びる設定 */
-    display: flex;          /* ★パネルの中身も縦に制御する */
-    flex-direction: column; /* ★同上 */
+    flex: 1;                /* 縦の余白に合わせてパネルを自動で引き伸ばす */
+    display: flex;          /* パネルの内部の要素も縦に綺麗に配置する */
+    flex-direction: column;
 }
 
 .panel-header {
@@ -146,12 +148,14 @@ body {
 }
 
 /* ==========================================================================
-   4. フラットボタン（すっきり・押しやすい）
+   4. フラットボタン＆キーボードグリッド
    ========================================================================== */
 .virtual-keyboard {
     display: flex;
     flex-direction: column;
     gap: 10px;
+    flex: 1;               /* ボタンエリアも縦幅いっぱいに広げる */
+    justify-content: center; /* ボタン群を縦方向の中央に綺麗に寄せる */
 }
 
 .keyboard-row {
@@ -172,7 +176,6 @@ body {
     transition: background-color 0.12s ease, border-color 0.12s ease;
 }
 
-/* ホバー：シンプルに少し明るくなる */
 .key-btn:hover {
     background: var(--bg-button-hover);
     border-color: #4b5563;
@@ -182,9 +185,16 @@ body {
     background: #202025;
 }
 
-/* 文字キーのみ、ホバー時にほんのりブルーの細枠をあしらう */
 .btn-primary:hover {
     border-color: var(--color-blue);
+}
+
+/* ★ 長押し（固定中）状態のトグル専用スタイル */
+.key-btn.active-hold {
+    background: var(--color-blue-active) !important;
+    border-color: var(--color-blue) !important;
+    color: #ffffff !important;
+    font-weight: bold;
 }
 
 /* ==========================================================================
@@ -210,10 +220,9 @@ body {
 }
 
 .btn-stop:active {
-    transform: scale(0.99); /* わずかに縮小してクリック感を出す */
+    transform: scale(0.99);
 }
 
-/* 演出用の非活性表現 */
 .dimmed {
     opacity: 0.4;
 }
@@ -230,6 +239,8 @@ body {
     flex-direction: column;
     gap: 8px;
     font-size: 0.8rem;
+    flex: 1;
+    justify-content: center;
 }
 
 .dummy-field {
