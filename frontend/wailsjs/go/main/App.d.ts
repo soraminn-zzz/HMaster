@@ -3,8 +3,14 @@
 
 export function StartHold(arg1:string):Promise<void>;
 
-export function StartRepeat(arg1:string):Promise<void>;
+export function StartMouseRepeat(arg1:string,arg2:number):Promise<void>;
+
+export function StartRepeat(arg1:string,arg2:number):Promise<void>;
+
+export function StopAll():Promise<void>;
 
 export function StopHold():Promise<void>;
+
+export function StopMouseRepeat():Promise<void>;
 
 export function StopRepeat():Promise<void>;

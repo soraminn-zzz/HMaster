@@ -197,6 +197,15 @@ body {
     font-weight: bold;
 }
 
+/* ★ キー連打・マウス連打中のトグル専用スタイル（青いネオン発光付き） */
+.key-btn.active-repeat {
+    background: var(--color-blue-active) !important;
+    border-color: var(--color-blue) !important;
+    color: #ffffff !important;
+    font-weight: bold;
+    box-shadow: 0 0 12px rgba(59, 130, 246, 0.4); /* サイバーネオン発光 */
+}
+
 /* ==========================================================================
    5. 緊急停止ボタン & その他補助要素
    ========================================================================== */
@@ -260,4 +269,133 @@ body {
     font-size: 0.75rem;
     color: var(--text-muted);
     padding-left: 2px;
+}
+
+/* 15個のキーを横に3分割してスマートに収めるメインコンテナ */
+.compact-keyboard-grid {
+    display: grid;
+    grid-template-columns: 1fr 1.2fr 1.5fr; /* WASD : 矢印 : アクション の横幅比率 */
+    gap: 15px;
+    align-items: center;
+    padding: 10px 0;
+}
+
+/* ボタンを並べる行の基本スタイル */
+.compact-keyboard-grid .row {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 6px;
+}
+
+/* Wや↑を中央にちょこんと載せるための調整用クラス */
+.compact-keyboard-grid .justify-center {
+    justify-content: center;
+}
+
+/* WASDや矢印の正方形っぽい小ぶりなボタン（ギチギチに詰め込む） */
+.wasd-block button,
+.arrow-block button {
+    flex: 1;
+    min-width: 32px;
+    height: 32px;
+    padding: 0;
+    font-size: 0.8rem;
+}
+
+/* アクション・機能キーは文字が長いため、少し横長で押しやすくする */
+.action-block button {
+    flex: 1;
+    height: 32px;
+    font-size: 0.8rem;
+}
+
+/* メインと矢印を綺麗に横並びにするコンテナ */
+.real-keyboard-wrapper {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end; /* 下のラインを綺麗に揃える */
+    gap: 25px;
+    padding: 10px 5px;
+    flex: 1;
+}
+
+/* 左側ブロックの縦並び */
+.main-keyboard-block {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex: 1;
+}
+
+/* 右側十字キーブロックの縦並び */
+.arrow-keyboard-block {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    align-items: center; /* ↑ を中央に寄せる */
+    margin-bottom: 2px;  /* 4段目の高さと目測を合わせる微調整 */
+}
+
+/* キーボードの「行」の共通スタイル */
+.kbd-row {
+    display: flex;
+    gap: 6px;
+    width: 100%;
+}
+
+/* 十字キーの上の段（↑）を中央に浮かせるための設定 */
+.arrow-row-top {
+    justify-content: center;
+    width: 38px; /* 下の3つボタンの真ん中にピッタリ合わせる */
+}
+
+/* ==========================================================================
+   🎯 ここが魔法：WをSの真上に固定する「精密ピクセル計算」
+   ========================================================================== */
+
+/* 通常の文字キー（W, A, S, D, Z, X, C, 矢印）は38pxの綺麗な正方形 */
+.real-keyboard-wrapper button {
+    height: 38px;
+    width: 38px;     /* ← flex: 1 をやめて、38px固定に変更 */
+    padding: 0;
+    font-size: 0.85rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+/* メインブロック内は自動で引き伸ばさず、計算通りの幅を維持する */
+.main-keyboard-block button {
+    flex: none;
+}
+
+/* 【3段目基準】Shiftを「58px」に設定（隙間はすべて 6px） */
+.key-btn.kbd-width-shift {
+    width: 58px;
+}
+
+/* 【2段目】Aの左の壁：Shift(58px) と完全に同じ幅にして、Shiftの上を空ける */
+.spacer-a {
+    width: 58px;
+    flex-shrink: 0;
+}
+
+/* 【1段目】Wの左の壁：WをS（2個目のキー）の真上に載せるための超精密スペース
+   計算式：壁(58px) + 隙間(6px) + Aボタン(38px) + 隙間(6px) = 108px */
+.spacer-w {
+    width: 108px;
+    flex-shrink: 0;
+}
+
+/* 【4段目】土台キーたちの幅調整 */
+.key-btn.kbd-width-ctrl {
+    width: 58px;  /* Shiftや上の壁と綺麗に縦ラインが揃う */
+}
+
+.key-btn.kbd-width-space {
+    width: 94px;  /* AとSの2キー分を綺麗にカバーする長さ */
+}
+
+.key-btn.kbd-width-enter {
+    width: 58px;  /* 右端にちょこんと収まるサイズ */
 }

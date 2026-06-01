@@ -6,12 +6,24 @@ export function StartHold(arg1) {
   return window['go']['main']['App']['StartHold'](arg1);
 }
 
-export function StartRepeat(arg1) {
-  return window['go']['main']['App']['StartRepeat'](arg1);
+export function StartMouseRepeat(arg1, arg2) {
+  return window['go']['main']['App']['StartMouseRepeat'](arg1, arg2);
+}
+
+export function StartRepeat(arg1, arg2) {
+  return window['go']['main']['App']['StartRepeat'](arg1, arg2);
+}
+
+export function StopAll() {
+  return window['go']['main']['App']['StopAll']();
 }
 
 export function StopHold() {
   return window['go']['main']['App']['StopHold']();
+}
+
+export function StopMouseRepeat() {
+  return window['go']['main']['App']['StopMouseRepeat']();
 }
 
 export function StopRepeat() {
