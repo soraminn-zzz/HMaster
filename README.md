@@ -1,19 +1,50 @@
-# README
+# キー連打・長押しマスター J
 
-## About
+Windowsの低レイヤーAPI（Win32 API）を駆使し、軽量かつ強力なゲーム・作業自動化を実現した、Go + React/TypeScript製のデスクトップマクロツールです。
 
-This is the official Wails React-TS template.
+Goroutineによる安全なマルチスレッド並行処理と、Wailsのリアルタイム双方向イベント通信を採用し、直感的で堅牢な操作体験を提供します。
 
-You can configure the project by editing `wails.json`. More information about the project settings can be found
-here: https://wails.io/docs/reference/project-config
+---
 
-## Live Development
+## 🚀 主な機能
 
-To run in live development mode, run `wails dev` in the project directory. This will run a Vite development
-server that will provide very fast hot reload of your frontend changes. If you want to develop in a browser
-and have access to your Go methods, there is also a dev server that runs on http://localhost:34115. Connect
-to this in your browser, and you can call your Go code from devtools.
+- **超精密ピクセル配置のリアル仮想キーボード**
+  - WASD、逆T字十字キー、ZXCなど、現実のキーボードの段差やサイズ感を再現。
+  - `W` キーが `S` キーの真上に完全にロックされる、指になじむ美しいUIレイアウト。
+- **3つの独立した自動化モード**
+  - **キーボード連打**: ミリ秒単位での超高速キー入力をループ実行。
+  - **キーボード長押し（ホールド）**: キーを物理的に押しっぱなしにした状態をシミュレート。
+  - **マウス連打**: 左/右クリックをバックエンドで独立して連打。
+- **鉄壁のグローバルホットキー（Escで一括緊急停止）**
+  - どのマクロが暴走・爆走していても、物理キーボードの `Esc` キーを一撃叩くだけですべての処理が安全に完全停止します。
+- **サイバーブルーのネオン発光UI（完全同期）**
+  - アクティブな機能がひと目でわかるトグル式発光デザイン。
+  - `Esc` による裏での緊急停止時も、画面の青いインジケータが一瞬で連動して消灯します。
 
-## Building
+---
 
-To build a redistributable, production mode package, use `wails build`.
+## 🛠️ 技術スタック
+
+| レイヤー | 技術 / ライブラリ | 役割 |
+| :--- | :--- | :--- |
+| **Framework** | **Wails v2** | Goとフロントエンドを結ぶ超軽量デスクトップシェル |
+| **Backend** | **Go (Golang)** | OSレベルのイベント制御、並行処理、Win32 APIラッパー |
+| **Frontend** | **React / TypeScript** | マクロ制御ダッシュボード、リアルキーボードUI |
+| **Styling** | **CSS3 (Variables / Flexbox)** | サイバーダークモード、精密ピクセルレイアウト |
+| **OS API** | **Win32 API (`SendInput`)** | カーネルレベルでの高精度なキーボード・マウスシミュレート |
+
+---
+
+## 🎯 技術的な見どころ（アーキテクチャのこだわり）
+
+### 1. 2交代制マルチスレッド（Goroutine & Context）
+Goの軽量スレッド `go func()` を贅沢に活用。マクロを実行する「作業員スレッド」の直後に、OSのキー入力を毎秒監視する「見張り番スレッド」を完全並走させています。これらが `context.WithCancel` のシグナルで安全に同期し合うことで、メモリリークを起こさない堅牢なマルチスレッド防衛網を敷いています。
+
+### 2. Wails Runtime Eventsによる双方向リアルタイム通信
+「フロントエンド ➔ バックエンド」の一方通行な命令だけでなく、OS側で `Esc` キーを検知したサプライズを `wailsRuntime.EventsEmit` でフロントエンドに電波（イベント）送信。React側は `useEffect` 内に立てたアンテナ（`EventsOn`）でこれをキャッチし、UIのState（発光状態）を瞬時に完全同期させます。
+
+### 3. ブラウザ仕様の穴を突く「フォーカス解放（`blur`）ハック」
+`Space` や `Enter` を連打マクロに指定した際、画面のボタンに選択枠（フォーカス）が残っていると、マクロが放った本物のキー入力をWebブラウザが誤受信してクリックイベントを無限ループ（誤爆）させる仕様上の罠がありました。
+これを、クリックした瞬間に `document.activeElement.blur()` を実行してフォーカスを強制的に「虚無」へ逃がすことで完全克服しています。
+
+---
