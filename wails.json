@@ -7,7 +7,13 @@
   "frontend:dev:watcher": "npm run dev",
   "frontend:dev:serverUrl": "auto",
   "author": {
-    "name": "soraminn-zzz",
-    "email": "soracoco10031219@gmail.com"
+    "name": "soraminn-zzz"
+  },
+  "info": {
+    "companyName": "soraminn-zzz",
+    "productName": "HMaster",
+    "productVersion": "1.1.0",
+    "copyright": "Copyright (c) soraminn-zzz",
+    "comments": "Windows keyboard & mouse automation utility"
   }
 }
