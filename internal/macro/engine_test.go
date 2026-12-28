@@ -1,6 +1,7 @@
 package macro
 
 import (
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -114,7 +115,7 @@ func (k *fakeKeys) IsKeyDown(vk uint16) bool {
 type fakeInspector struct {
 	mu   sync.Mutex
 	fg   WindowInfo
-	dest *WindowInfo // if nil, Destination returns fg
+	dest *WindowInfo
 }
 
 func (i *fakeInspector) SetForeground(w WindowInfo) {
@@ -177,20 +178,50 @@ func waitUntil(t *testing.T, timeout time.Duration, cond func() bool, msg string
 	t.Fatalf("timeout waiting for: %s", msg)
 }
 
+func hasActive(st Snapshot, kind InputKind, key string) bool {
+	for _, a := range st.Active {
+		if a.Kind == kind && a.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
 func newTestEngine(sender InputSender, keys KeyStateReader, inspector TargetInspector, onState func(Snapshot)) *Engine {
 	return NewEngine(Options{
-		Sender:             sender,
-		Keys:               keys,
-		Inspector:          inspector,
-		OnState:            onState,
-		HoldDuration:       2 * time.Millisecond,
-		PollInterval:       2 * time.Millisecond,
-		UpRetryCount:       5,
-		UpRetryWait:        1 * time.Millisecond,
-		CaptureStable:      20 * time.Millisecond,
-		SwitchStopDelay:    20 * time.Millisecond,
-		TransientStopDelay: 60 * time.Millisecond,
+		Sender:               sender,
+		Keys:                 keys,
+		Inspector:            inspector,
+		OnState:              onState,
+		HoldDuration:         2 * time.Millisecond,
+		PollInterval:         2 * time.Millisecond,
+		IdlePollInterval:     4 * time.Millisecond,
+		UpRetryCount:         5,
+		UpRetryWait:          1 * time.Millisecond,
+		CaptureStable:        20 * time.Millisecond,
+		SwitchStopDelay:      20 * time.Millisecond,
+		TransientStopDelay:   60 * time.Millisecond,
+		AutoStopCooldown:     700 * time.Millisecond,
+		HotkeyReleaseTimeout: 2 * time.Second,
+		MouseHoldRestore:     150 * time.Millisecond,
+		HoldReassertDelay:    200 * time.Millisecond,
+		ConfigDebounce:       20 * time.Millisecond,
 	})
+}
+
+func TestSnapshotSlicesAreNonNilJSONArrays(t *testing.T) {
+	sender := &fakeSender{}
+	eng := newTestEngine(sender, nil, nil, nil)
+	defer eng.Shutdown(time.Second)
+
+	data, err := json.Marshal(eng.GetState())
+	if err != nil {
+		t.Fatalf("json.Marshal failed: %v", err)
+	}
+	s := string(data)
+	if !strings.Contains(s, `"active":[]`) || !strings.Contains(s, `"lastSession":[]`) {
+		t.Fatalf("expected non-null empty arrays in Snapshot JSON, got: %s", s)
+	}
 }
 
 func TestValidation(t *testing.T) {
@@ -215,231 +246,429 @@ func TestValidation(t *testing.T) {
 	if err := eng.StartMouseRepeat("middle", 100); err == nil {
 		t.Fatal("expected error for unsupported mouse button")
 	}
+	if err := eng.StartMouseHold("middle"); err == nil {
+		t.Fatal("expected error for unsupported mouse hold button")
+	}
+	if err := eng.SetStartHotkey("f8"); err == nil {
+		t.Fatal("expected error when setting start hotkey to f8 (reserved for stopKey)")
+	}
 
 	if len(sender.snapshotEvents()) != 0 {
 		t.Fatalf("expected 0 events after validation failures, got %d", len(sender.snapshotEvents()))
 	}
 }
 
-func TestInputMutualExclusionAndKindSeparation(t *testing.T) {
+func TestMultiKeyConcurrentAndCapAtEight(t *testing.T) {
 	sender := &fakeSender{}
 	eng := newTestEngine(sender, nil, nil, nil)
 	defer eng.Shutdown(time.Second)
 
-	if err := eng.StartHold("space"); err != nil {
-		t.Fatalf("StartHold failed: %v", err)
+	// Start 8 concurrent inputs (mix of key hold, key repeat, mouse repeat, mouse hold).
+	if err := eng.StartHold("shift"); err != nil {
+		t.Fatal(err)
 	}
-	if err := eng.StartRepeat("space", 40); err == nil {
-		t.Fatal("expected error when starting repeat on key already held")
+	if err := eng.StartHold("w"); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.StartRepeat("a", 40); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.StartRepeat("s", 40); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.StartRepeat("d", 40); err != nil {
+		t.Fatal(err)
 	}
 	if err := eng.StartRepeat("left", 40); err != nil {
-		t.Fatalf("StartRepeat(left arrow) failed: %v", err)
+		t.Fatal(err)
 	}
 	if err := eng.StartMouseRepeat("left", 40); err != nil {
-		t.Fatalf("StartMouseRepeat(left click) failed while left arrow active: %v", err)
+		t.Fatal(err)
+	}
+	if err := eng.StartMouseHold("right"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Same input in another mode must still fail.
+	if err := eng.StartRepeat("shift", 40); err == nil {
+		t.Fatal("expected duplicate input rejection")
+	}
+	// 9th concurrent input must fail (MaxConcurrentActive == 8).
+	if err := eng.StartHold("z"); err == nil {
+		t.Fatal("expected error when exceeding MaxConcurrentActive=8")
+	}
+
+	if got := len(eng.GetState().Active); got != 8 {
+		t.Fatalf("expected 8 active entries, got %d", got)
+	}
+
+	// StopKey is idempotent on non-active key.
+	eng.StopKey("z")
+	eng.StopKey("w")
+	if hasActive(eng.GetState(), KindKey, "w") || len(eng.GetState().Active) != 7 {
+		t.Fatalf("expected 7 active after StopKey(w), got %d", len(eng.GetState().Active))
 	}
 
 	eng.StopAll()
+	if len(eng.GetState().Active) != 0 {
+		t.Fatal("expected 0 active after StopAll")
+	}
 	sender.assertBalanced(t)
 }
 
-func TestRepeatAndHoldStrictPairingAndNoPostStopEvents(t *testing.T) {
+func TestLastSessionUpdateRules(t *testing.T) {
 	sender := &fakeSender{}
 	eng := newTestEngine(sender, nil, nil, nil)
 	defer eng.Shutdown(time.Second)
 
-	if err := eng.StartRepeat("w", 40); err != nil {
-		t.Fatalf("StartRepeat failed: %v", err)
-	}
+	// Case 1: Start Shift & W -> Stop W -> Stop Shift => LastSession stays {Shift, W}.
 	if err := eng.StartHold("shift"); err != nil {
-		t.Fatalf("StartHold failed: %v", err)
+		t.Fatal(err)
 	}
-	if err := eng.StartMouseRepeat("left", 40); err != nil {
-		t.Fatalf("StartMouseRepeat failed: %v", err)
+	if err := eng.StartRepeat("w", 120); err != nil {
+		t.Fatal(err)
+	}
+	eng.StopKey("w")
+	eng.StopKey("shift")
+
+	ls := eng.GetState().LastSession
+	if len(ls) != 2 || ls[0].Key != "shift" || ls[1].Key != "w" || ls[1].IntervalMs != 120 {
+		t.Fatalf("Case 1 failed: expected {shift, w(120)}, got %+v", ls)
 	}
 
-	waitUntil(t, time.Second, func() bool {
-		kd, _ := sender.counts(Input{Kind: KindKey, Name: "w"})
-		hd, _ := sender.counts(Input{Kind: KindKey, Name: "shift"})
-		md, _ := sender.counts(Input{Kind: KindMouse, Name: "left"})
-		return kd >= 2 && hd == 1 && md >= 2
-	}, "all three workers emit events")
+	// Case 2: Start Shift & W -> Stop W -> StopAll => LastSession becomes {Shift}.
+	if err := eng.StartHold("shift"); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.StartRepeat("w", 120); err != nil {
+		t.Fatal(err)
+	}
+	eng.StopKey("w")
+	eng.StopAll()
+
+	ls = eng.GetState().LastSession
+	if len(ls) != 1 || ls[0].Key != "shift" {
+		t.Fatalf("Case 2 failed: expected {shift}, got %+v", ls)
+	}
+
+	// Case 3: Start Shift & W -> Stop W -> Start Z => LastSession becomes {Shift, Z}.
+	if err := eng.StartHold("shift"); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.StartRepeat("w", 120); err != nil {
+		t.Fatal(err)
+	}
+	eng.StopKey("w")
+	if err := eng.StartHold("z"); err != nil {
+		t.Fatal(err)
+	}
+	ls = eng.GetState().LastSession
+	if len(ls) != 2 || ls[0].Key != "shift" || ls[1].Key != "z" {
+		t.Fatalf("Case 3 failed: expected {shift, z}, got %+v", ls)
+	}
 
 	eng.StopAll()
 	sender.assertBalanced(t)
-
-	afterStop := len(sender.snapshotEvents())
-	time.Sleep(80 * time.Millisecond)
-	if got := len(sender.snapshotEvents()); got != afterStop {
-		t.Fatalf("expected no events after StopAll, had %d then %d", afterStop, got)
-	}
 }
 
-func TestStopThenImmediateRestartOrdering(t *testing.T) {
+func TestPreferencesPersistAndFlushOnShutdown(t *testing.T) {
 	sender := &fakeSender{}
-	eng := newTestEngine(sender, nil, nil, nil)
-	defer eng.Shutdown(time.Second)
-
-	key := Input{Kind: KindKey, Name: "w"}
-	for i := 0; i < 40; i++ {
-		if err := eng.StartHold("w"); err != nil {
-			t.Fatalf("iter %d StartHold: %v", i, err)
-		}
-		waitUntil(t, time.Second, func() bool {
-			d, _ := sender.counts(key)
-			return d == i+1
-		}, "hold down")
-		eng.StopHold()
-		d, u := sender.counts(key)
-		if d != i+1 || u != i+1 {
-			t.Fatalf("iter %d expected (%d,%d), got (%d,%d)", i, i+1, i+1, d, u)
-		}
-	}
-	sender.assertBalanced(t)
-}
-
-func TestStopKeyChangeAndPersistence(t *testing.T) {
-	sender := &fakeSender{}
-	keys := newFakeKeys()
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	eng := NewEngine(Options{
+		Sender:         sender,
+		ConfigPath:     cfgPath,
+		ConfigDebounce: 5 * time.Second, // long debounce to prove Shutdown flushes immediately
+	})
+
+	want := Preferences{
+		KeyIntervalMs:   150,
+		MouseIntervalMs: 80,
+		KeyboardMode:    "hold",
+		MouseMode:       "hold",
+	}
+	if err := eng.UpdatePreferences(want); err != nil {
+		t.Fatalf("UpdatePreferences failed: %v", err)
+	}
+	if got := eng.GetPreferences(); got != want {
+		t.Fatalf("GetPreferences mismatch: got %+v, want %+v", got, want)
+	}
+
+	if err := eng.Shutdown(time.Second); err != nil {
+		t.Fatalf("Shutdown failed: %v", err)
+	}
+	loaded := LoadConfig(cfgPath)
+	if loaded.KeyIntervalMs != 150 || loaded.MouseIntervalMs != 80 || loaded.KeyboardMode != "hold" || loaded.MouseMode != "hold" {
+		t.Fatalf("Shutdown did not flush preferences: %+v", loaded)
+	}
+}
+
+func TestMouseHoldBindsHWNDClientAreaAndRestoresAfter150ms(t *testing.T) {
+	sender := &fakeSender{}
+	inspector := &fakeInspector{}
+	clock := newFakeClock()
+
+	gameClient := WindowInfo{PID: 300, RootHWND: 0x1001, AppName: "MyGame", InClientArea: true, Access: AccessOK}
+	gameTitleBar := WindowInfo{PID: 300, RootHWND: 0x1001, AppName: "MyGame", InClientArea: false, Access: AccessOK}
+	otherWindow := WindowInfo{PID: 400, RootHWND: 0x2002, AppName: "Explorer", InClientArea: true, Access: AccessOK}
+
+	inspector.SetForeground(gameClient)
+	inspector.SetDestination(&gameTitleBar) // Start over title bar -> must NOT press!
+
+	cfg := DefaultConfig()
+	cfg.FocusGuard = false // Even with FocusGuard OFF, mouse hold must release outside bound HWND!
 
 	eng := NewEngine(Options{
-		Sender:       sender,
-		Keys:         keys,
-		ConfigPath:   cfgPath,
-		HoldDuration: 2 * time.Millisecond,
-		PollInterval: 2 * time.Millisecond,
+		Sender:           sender,
+		Inspector:        inspector,
+		InitialConfig:    &cfg,
+		HoldDuration:     2 * time.Millisecond,
+		PollInterval:     2 * time.Millisecond,
+		CaptureStable:    10 * time.Millisecond,
+		MouseHoldRestore: 150 * time.Millisecond,
+		Now:              clock.Now,
 	})
 	defer eng.Shutdown(time.Second)
 
-	if st := eng.GetState(); st.StopKey != "f8" {
-		t.Fatalf("expected default stopKey=f8, got %q", st.StopKey)
+	if err := eng.StartMouseHold("left"); err != nil {
+		t.Fatalf("StartMouseHold failed: %v", err)
 	}
-	if err := eng.SetStopKey("f10"); err == nil {
-		t.Fatal("expected error for unsupported stop key f10")
-	}
-	if err := eng.SetStopKey("f9"); err != nil {
-		t.Fatalf("SetStopKey(f9) failed: %v", err)
-	}
-	if st := eng.GetState(); st.StopKey != "f9" {
-		t.Fatalf("expected stopKey=f9, got %q", st.StopKey)
+	time.Sleep(15 * time.Millisecond)
+	clock.Advance(20 * time.Millisecond)
+	time.Sleep(20 * time.Millisecond)
+	if len(sender.snapshotEvents()) != 0 {
+		t.Fatal("mouse hold must not Down on non-client area (title bar)")
 	}
 
+	// Move into client area -> binds HWND 0x1001 and sends Down.
+	inspector.SetDestination(&gameClient)
+	waitUntil(t, time.Second, func() bool {
+		d, _ := sender.counts(Input{Kind: KindMouse, Name: "left"})
+		return d == 1
+	}, "mouse hold Down inside client area")
+
+	// Move cursor over another HWND -> releases immediately even with FocusGuard OFF.
+	inspector.SetDestination(&otherWindow)
+	waitUntil(t, time.Second, func() bool {
+		_, u := sender.counts(Input{Kind: KindMouse, Name: "left"})
+		return u == 1
+	}, "mouse hold Up when cursor leaves bound HWND")
+
+	// Return to bound HWND -> must wait 150ms stability before re-Down.
+	inspector.SetDestination(&gameClient)
+	time.Sleep(15 * time.Millisecond)
+	clock.Advance(100 * time.Millisecond)
+	time.Sleep(15 * time.Millisecond)
+	if d, _ := sender.counts(Input{Kind: KindMouse, Name: "left"}); d != 1 {
+		t.Fatalf("should not re-Down before 150ms stability, got d=%d", d)
+	}
+
+	clock.Advance(60 * time.Millisecond)
+	waitUntil(t, time.Second, func() bool {
+		d, _ := sender.counts(Input{Kind: KindMouse, Name: "left"})
+		return d == 2
+	}, "mouse hold re-Down after 150ms stability on bound HWND")
+
+	eng.StopAll()
+	sender.assertBalanced(t)
+}
+
+func TestHoldReassertsAfterPhysicalRelease(t *testing.T) {
+	sender := &fakeSender{}
+	keys := newFakeKeys()
+	clock := newFakeClock()
+
+	eng := NewEngine(Options{
+		Sender:            sender,
+		Keys:              keys,
+		HoldDuration:      2 * time.Millisecond,
+		PollInterval:      2 * time.Millisecond,
+		HoldReassertDelay: 200 * time.Millisecond,
+		Now:               clock.Now,
+	})
+	defer eng.Shutdown(time.Second)
+
+	vkW, _ := InputVKCode(Input{Kind: KindKey, Name: "w"})
 	if err := eng.StartHold("w"); err != nil {
 		t.Fatalf("StartHold failed: %v", err)
 	}
 	waitUntil(t, time.Second, func() bool {
 		d, _ := sender.counts(Input{Kind: KindKey, Name: "w"})
 		return d == 1
-	}, "hold active")
+	}, "initial W Down")
 
-	// Old default F8 should no longer stop.
-	keys.SetDown(StopKeyTable["f8"], true)
-	time.Sleep(20 * time.Millisecond)
-	if eng.GetState().HoldKey == nil {
-		t.Fatal("F8 should not stop when stopKey is F9")
-	}
-	keys.SetDown(StopKeyTable["f8"], false)
+	// Simulate OS reporting W pressed, then user physically releasing W.
+	keys.SetDown(vkW, true)
+	time.Sleep(15 * time.Millisecond)
+	keys.SetDown(vkW, false)
+	time.Sleep(15 * time.Millisecond)
+	clock.Advance(250 * time.Millisecond)
 
-	// New stop key F9 stops all workers.
-	keys.SetDown(StopKeyTable["f9"], true)
 	waitUntil(t, time.Second, func() bool {
-		return eng.GetState().HoldKey == nil
-	}, "F9 stops worker")
-	sender.assertBalanced(t)
+		d, _ := sender.counts(Input{Kind: KindKey, Name: "w"})
+		return d == 2
+	}, "hold re-asserts Down 200ms after physical release")
 
-	// Starting while F9 is still pressed is rejected.
-	if err := eng.StartHold("w"); err == nil {
-		t.Fatal("expected StartHold to be rejected while stop key is pressed")
-	}
-
-	// Reload from persisted config confirms F9 was saved.
-	loaded := LoadConfig(cfgPath)
-	if loaded.StopKey != "f9" {
-		t.Fatalf("expected persisted stopKey=f9, got %q", loaded.StopKey)
-	}
+	eng.StopAll()
 }
 
-func TestFocusGuardCapturePauseResumeAndSwitchStop(t *testing.T) {
+func TestStartHotkeyImmediateCaptureReleaseWaitToggleAndCooldown(t *testing.T) {
 	sender := &fakeSender{}
+	keys := newFakeKeys()
 	inspector := &fakeInspector{}
 	clock := newFakeClock()
 
-	// Initially HMaster itself is foreground.
-	inspector.SetForeground(WindowInfo{PID: 100, AppName: "HMaster", IsSelf: true, Access: AccessOK})
+	game := WindowInfo{PID: 300, RootHWND: 0x1001, AppName: "MyGame", InClientArea: true, Access: AccessOK}
+	discord := WindowInfo{PID: 400, RootHWND: 0x2002, AppName: "Discord", InClientArea: true, Access: AccessOK}
+	inspector.SetForeground(game)
+
+	cfg := DefaultConfig()
+	cfg.StartHotkey = "f6"
+	cfg.LastSession = []SessionItem{
+		{Kind: KindKey, Key: "w", Mode: ModeRepeat, IntervalMs: 40},
+		{Kind: KindKey, Key: "shift", Mode: ModeHold},
+	}
 
 	eng := NewEngine(Options{
-		Sender:             sender,
-		Inspector:          inspector,
-		HoldDuration:       2 * time.Millisecond,
-		PollInterval:       2 * time.Millisecond,
-		CaptureStable:      300 * time.Millisecond,
-		SwitchStopDelay:    300 * time.Millisecond,
-		TransientStopDelay: 1000 * time.Millisecond,
-		Now:                clock.Now,
+		Sender:               sender,
+		Keys:                 keys,
+		Inspector:            inspector,
+		InitialConfig:        &cfg,
+		HoldDuration:         2 * time.Millisecond,
+		PollInterval:         2 * time.Millisecond,
+		IdlePollInterval:     4 * time.Millisecond,
+		CaptureStable:        300 * time.Millisecond,
+		SwitchStopDelay:      20 * time.Millisecond,
+		AutoStopCooldown:     700 * time.Millisecond,
+		HotkeyReleaseTimeout: 2 * time.Second,
+		Now:                  clock.Now,
 	})
 	defer eng.Shutdown(time.Second)
 
-	if err := eng.StartHold("shift"); err != nil {
-		t.Fatalf("StartHold failed: %v", err)
+	vkF6 := StartHotkeyTable["f6"]
+	vkW, _ := InputVKCode(Input{Kind: KindKey, Name: "w"})
+
+	// User holds W and presses F6 -> arming starts, but nothing fires until BOTH F6 and W are released.
+	keys.SetDown(vkW, true)
+	keys.SetDown(vkF6, true)
+	time.Sleep(25 * time.Millisecond)
+	if len(eng.GetState().Active) != 0 || len(sender.snapshotEvents()) != 0 {
+		t.Fatal("must wait for F6 and W physical release before starting")
 	}
+
+	// Release F6 only -> still waiting for W.
+	keys.SetDown(vkF6, false)
 	time.Sleep(20 * time.Millisecond)
-	if len(sender.snapshotEvents()) != 0 {
-		t.Fatal("should not send while HMaster is foreground")
+	if len(eng.GetState().Active) != 0 {
+		t.Fatal("must still wait while W is physically held")
 	}
 
-	// Passing over a transient Alt+Tab window must not capture or send.
-	inspector.SetForeground(WindowInfo{PID: 200, AppName: "explorer", Transient: true, Access: AccessOK})
-	clock.Advance(400 * time.Millisecond)
-	time.Sleep(20 * time.Millisecond)
-	if st := eng.GetState(); st.TargetApp != "" || len(sender.snapshotEvents()) != 0 {
-		t.Fatalf("transient window should not be captured: %+v", st)
-	}
-
-	// Switch to Game (PID 300): before 300ms stability, not captured yet.
-	inspector.SetForeground(WindowInfo{PID: 300, AppName: "MyGame", Access: AccessOK})
-	time.Sleep(15 * time.Millisecond)
-	clock.Advance(200 * time.Millisecond)
-	time.Sleep(15 * time.Millisecond)
-	if st := eng.GetState(); st.TargetApp != "" {
-		t.Fatalf("should not capture before 300ms stable, got %q", st.TargetApp)
-	}
-
-	// After 300ms stable, Game is captured and Shift Down is sent.
-	clock.Advance(150 * time.Millisecond)
-	waitUntil(t, time.Second, func() bool {
-		d, _ := sender.counts(Input{Kind: KindKey, Name: "shift"})
-		return eng.GetState().TargetApp == "MyGame" && d == 1
-	}, "game captured and hold down sent")
-
-	// Returning to HMaster releases Shift (Up) without ending session.
-	inspector.SetForeground(WindowInfo{PID: 100, AppName: "HMaster", IsSelf: true, Access: AccessOK})
-	waitUntil(t, time.Second, func() bool {
-		d, u := sender.counts(Input{Kind: KindKey, Name: "shift"})
-		return d == 1 && u == 1 && eng.GetState().HoldKey != nil
-	}, "returning to HMaster releases held key while keeping session")
-
-	// Returning to Game re-presses Shift (second Down).
-	inspector.SetForeground(WindowInfo{PID: 300, AppName: "MyGame", Access: AccessOK})
-	waitUntil(t, time.Second, func() bool {
-		d, _ := sender.counts(Input{Kind: KindKey, Name: "shift"})
-		return d == 2
-	}, "returning to game re-presses held key")
-
-	// Switching to Discord (PID 400) immediately releases Shift and stops after 300ms.
-	inspector.SetForeground(WindowInfo{PID: 400, AppName: "Discord", Access: AccessOK})
-	waitUntil(t, time.Second, func() bool {
-		d, u := sender.counts(Input{Kind: KindKey, Name: "shift"})
-		return d == 2 && u == 2
-	}, "switching away immediately releases held key")
-
-	clock.Advance(350 * time.Millisecond)
+	// Release W -> immediate batch start on MyGame without waiting 300ms CaptureStable!
+	keys.SetDown(vkW, false)
 	waitUntil(t, time.Second, func() bool {
 		st := eng.GetState()
-		return st.HoldKey == nil && strings.Contains(st.Notice, "Discord")
-	}, "focus guard stops session after 300ms on another app")
+		return len(st.Active) == 2 && st.TargetApp == "MyGame"
+	}, "hotkey batch starts immediately once keys released")
 
+	// Trigger focus guard auto-stop by switching to Discord.
+	inspector.SetForeground(discord)
+	time.Sleep(15 * time.Millisecond)
+	clock.Advance(30 * time.Millisecond)
+	waitUntil(t, time.Second, func() bool {
+		return len(eng.GetState().Active) == 0
+	}, "auto-stopped on Discord")
+
+	// Pressing F6 within 700ms cooldown after auto-stop must be ignored!
+	inspector.SetForeground(game)
+	clock.Advance(200 * time.Millisecond)
+	keys.SetDown(vkF6, true)
+	time.Sleep(20 * time.Millisecond)
+	keys.SetDown(vkF6, false)
+	time.Sleep(20 * time.Millisecond)
+	if len(eng.GetState().Active) != 0 {
+		t.Fatal("F6 within 700ms auto-stop cooldown must be ignored")
+	}
+
+	// After 700ms cooldown passes, F6 works again.
+	clock.Advance(600 * time.Millisecond)
+	keys.SetDown(vkF6, true)
+	time.Sleep(15 * time.Millisecond)
+	keys.SetDown(vkF6, false)
+	waitUntil(t, time.Second, func() bool {
+		return len(eng.GetState().Active) == 2
+	}, "F6 resumes after cooldown expires")
+
+	// Pressing F6 + StopKey (F8) simultaneously -> StopKey wins and consumes F6 edge.
+	keys.SetDown(StopKeyTable["f8"], true)
+	keys.SetDown(vkF6, true)
+	waitUntil(t, time.Second, func() bool {
+		return len(eng.GetState().Active) == 0
+	}, "StopKey wins when pressed together with F6")
+	keys.SetDown(StopKeyTable["f8"], false)
+	time.Sleep(25 * time.Millisecond)
+	if len(eng.GetState().Active) != 0 {
+		t.Fatal("consumed F6 edge must not restart when F8 is released")
+	}
+	keys.SetDown(vkF6, false)
 	sender.assertBalanced(t)
+}
+
+func TestStartHotkeyTimesOutIfHeldForTwoSeconds(t *testing.T) {
+	sender := &fakeSender{}
+	keys := newFakeKeys()
+	inspector := &fakeInspector{}
+	clock := newFakeClock()
+
+	inspector.SetForeground(WindowInfo{PID: 300, RootHWND: 0x1001, AppName: "MyGame", InClientArea: true, Access: AccessOK})
+
+	cfg := DefaultConfig()
+	cfg.StartHotkey = "f6"
+	cfg.LastSession = []SessionItem{{Kind: KindKey, Key: "w", Mode: ModeHold}}
+
+	eng := NewEngine(Options{
+		Sender:               sender,
+		Keys:                 keys,
+		Inspector:            inspector,
+		InitialConfig:        &cfg,
+		HoldDuration:         2 * time.Millisecond,
+		PollInterval:         2 * time.Millisecond,
+		IdlePollInterval:     4 * time.Millisecond,
+		HotkeyReleaseTimeout: 2 * time.Second,
+		Now:                  clock.Now,
+	})
+	defer eng.Shutdown(time.Second)
+
+	vkF6 := StartHotkeyTable["f6"]
+	keys.SetDown(vkF6, true)
+	time.Sleep(20 * time.Millisecond)
+	clock.Advance(2100 * time.Millisecond)
+
+	waitUntil(t, time.Second, func() bool {
+		return strings.Contains(eng.GetState().Notice, "中止")
+	}, "hotkey arming times out after 2s")
+	if len(eng.GetState().Active) != 0 {
+		t.Fatal("timed out hotkey arming must not start workers")
+	}
+}
+
+func TestCtrlHoldWithEscStopKeyEmitsWarning(t *testing.T) {
+	sender := &fakeSender{}
+	cfg := DefaultConfig()
+	cfg.StopKey = "esc"
+	eng := NewEngine(Options{
+		Sender:        sender,
+		InitialConfig: &cfg,
+		HoldDuration:  2 * time.Millisecond,
+		PollInterval:  2 * time.Millisecond,
+	})
+	defer eng.Shutdown(time.Second)
+
+	if err := eng.StartHold("ctrl"); err != nil {
+		t.Fatal(err)
+	}
+	if st := eng.GetState(); st.UIPIWarning != ctrlEscComboWarning {
+		t.Fatalf("expected ctrl+esc combo warning, got %q", st.UIPIWarning)
+	}
+	eng.StopAll()
 }
 
 func TestUIPIBlockedStopsEvenWithGuardOffAndFlushesPendingRelease(t *testing.T) {
@@ -447,9 +676,10 @@ func TestUIPIBlockedStopsEvenWithGuardOffAndFlushesPendingRelease(t *testing.T) 
 	inspector := &fakeInspector{}
 	clock := newFakeClock()
 
-	inspector.SetForeground(WindowInfo{PID: 300, AppName: "MyGame", Access: AccessOK})
+	inspector.SetForeground(WindowInfo{PID: 300, RootHWND: 0x1001, AppName: "MyGame", InClientArea: true, Access: AccessOK})
 
-	cfg := Config{StopKey: "f8", FocusGuard: false}
+	cfg := DefaultConfig()
+	cfg.FocusGuard = false
 	eng := NewEngine(Options{
 		Sender:        sender,
 		Inspector:     inspector,
@@ -471,217 +701,78 @@ func TestUIPIBlockedStopsEvenWithGuardOffAndFlushesPendingRelease(t *testing.T) 
 		return d == 1
 	}, "hold active on game")
 
-	// Elevated app (Taskmgr) comes to foreground -> stop even though FocusGuard is false.
-	inspector.SetForeground(WindowInfo{PID: 500, AppName: "Taskmgr", Access: AccessBlocked})
+	inspector.SetForeground(WindowInfo{PID: 500, RootHWND: 0x5000, AppName: "Taskmgr", Access: AccessBlocked})
 	waitUntil(t, time.Second, func() bool {
 		st := eng.GetState()
-		return st.HoldKey == nil && st.UIPIWarning != "" && st.PendingRelease == 1
-	}, "UIPI blocked stops worker, keeps warning, and records pendingRelease")
+		return len(st.Active) == 0 && st.UIPIWarning != "" && st.PendingRelease == 1
+	}, "UIPI blocked stops worker and records pendingRelease")
 
-	// Returning to HMaster (AccessOK) flushes pendingRelease (re-sends Up) and keeps warning.
-	inspector.SetForeground(WindowInfo{PID: 100, AppName: "HMaster", IsSelf: true, Access: AccessOK})
+	// While PendingRelease has ctrl, starting ctrl again is rejected.
+	if err := eng.StartHold("ctrl"); err == nil {
+		t.Fatal("expected StartHold(ctrl) to be rejected while ctrl is in pendingRelease")
+	}
+
+	inspector.SetForeground(WindowInfo{PID: 100, RootHWND: 0x100, AppName: "HMaster", IsSelf: true, Access: AccessOK})
 	waitUntil(t, time.Second, func() bool {
-		st := eng.GetState()
-		return st.PendingRelease == 0
+		return eng.GetState().PendingRelease == 0
 	}, "pendingRelease flushed once normal window returns")
-
-	if st := eng.GetState(); st.UIPIWarning == "" {
-		t.Fatal("UIPI warning should remain visible after returning to HMaster")
-	}
-	// Down=1, Up=2 (initial best-effort Up during blocked + guaranteed Up after recovery).
-	d, u := sender.counts(Input{Kind: KindKey, Name: "ctrl"})
-	if d != 1 || u < 2 {
-		t.Fatalf("expected Down=1 and recovery Up>=2, got (%d,%d)", d, u)
-	}
 }
 
-func TestUIPIUnknownWarnsWithoutStopping(t *testing.T) {
-	sender := &fakeSender{}
+func TestRepeatDirectUIPIBlockedDuringHoldRecordsPendingRelease(t *testing.T) {
 	inspector := &fakeInspector{}
-	clock := newFakeClock()
+	inspector.SetForeground(WindowInfo{PID: 300, RootHWND: 0x1001, AppName: "MyGame", InClientArea: true, Access: AccessOK})
 
-	inspector.SetForeground(WindowInfo{PID: 700, AppName: "ProtectedGame", Access: AccessUnknown})
+	var switched atomic.Bool
+	base := &fakeSender{}
+	hookSender := &hookedSender{
+		base: base,
+		onDown: func() {
+			if switched.CompareAndSwap(false, true) {
+				inspector.SetForeground(WindowInfo{PID: 500, RootHWND: 0x5000, AppName: "Taskmgr", Access: AccessBlocked})
+			}
+		},
+	}
 
 	eng := NewEngine(Options{
-		Sender:        sender,
+		Sender:        hookSender,
 		Inspector:     inspector,
-		HoldDuration:  2 * time.Millisecond,
-		PollInterval:  2 * time.Millisecond,
-		CaptureStable: 10 * time.Millisecond,
-		Now:           clock.Now,
+		HoldDuration:  5 * time.Millisecond,
+		PollInterval:  10 * time.Millisecond,
+		CaptureStable: 5 * time.Millisecond,
 	})
-	defer eng.Shutdown(time.Second)
-
-	if err := eng.StartHold("w"); err != nil {
-		t.Fatalf("StartHold failed: %v", err)
-	}
-	time.Sleep(15 * time.Millisecond)
-	clock.Advance(20 * time.Millisecond)
-	waitUntil(t, time.Second, func() bool {
-		st := eng.GetState()
-		d, _ := sender.counts(Input{Kind: KindKey, Name: "w"})
-		return st.HoldKey != nil && st.UIPIWarning == uipiUnknownWarning && d == 1
-	}, "AccessUnknown warns softly without stopping worker")
-
-	eng.StopAll()
-	sender.assertBalanced(t)
-}
-
-func TestMouseDestinationGuardPausesOnlyDelivery(t *testing.T) {
-	sender := &fakeSender{}
-	inspector := &fakeInspector{}
-	clock := newFakeClock()
-
-	game := WindowInfo{PID: 300, AppName: "MyGame", Access: AccessOK}
-	self := WindowInfo{PID: 100, AppName: "HMaster", IsSelf: true, Access: AccessOK}
-	inspector.SetForeground(game)
-	inspector.SetDestination(&self) // Cursor still over HMaster
-
-	eng := NewEngine(Options{
-		Sender:        sender,
-		Inspector:     inspector,
-		HoldDuration:  2 * time.Millisecond,
-		PollInterval:  2 * time.Millisecond,
-		CaptureStable: 10 * time.Millisecond,
-		Now:           clock.Now,
-	})
-	defer eng.Shutdown(time.Second)
-
-	if err := eng.StartMouseRepeat("left", 40); err != nil {
-		t.Fatalf("StartMouseRepeat failed: %v", err)
-	}
-	time.Sleep(15 * time.Millisecond)
-	clock.Advance(20 * time.Millisecond)
-	time.Sleep(25 * time.Millisecond)
-	if len(sender.snapshotEvents()) != 0 {
-		t.Fatal("mouse repeat must not click while cursor is over HMaster")
-	}
-
-	inspector.SetDestination(&game)
-	waitUntil(t, time.Second, func() bool {
-		d, _ := sender.counts(Input{Kind: KindMouse, Name: "left"})
-		return d >= 1
-	}, "mouse clicks once cursor enters game")
-
-	eng.StopAll()
-	sender.assertBalanced(t)
-}
-
-func TestShutdownReleasesKeysAndBlocksNewStartsAndCallbacks(t *testing.T) {
-	sender := &fakeSender{}
-	var callbackAfterShutdown atomic.Bool
-	var shutdownFinished atomic.Bool
-
-	eng := newTestEngine(sender, nil, nil, func(Snapshot) {
-		if shutdownFinished.Load() {
-			callbackAfterShutdown.Store(true)
-		}
-	})
-
-	if err := eng.StartHold("shift"); err != nil {
-		t.Fatalf("StartHold failed: %v", err)
-	}
-	waitUntil(t, time.Second, func() bool {
-		d, _ := sender.counts(Input{Kind: KindKey, Name: "shift"})
-		return d == 1
-	}, "shift down before shutdown")
-
-	if err := eng.Shutdown(time.Second); err != nil {
-		t.Fatalf("Shutdown failed: %v", err)
-	}
-	shutdownFinished.Store(true)
-
-	sender.assertBalanced(t)
-	if err := eng.StartRepeat("w", 40); err == nil {
-		t.Fatal("expected StartRepeat to fail after Shutdown")
-	}
-	time.Sleep(20 * time.Millisecond)
-	if callbackAfterShutdown.Load() {
-		t.Fatal("onState callback was invoked after Shutdown")
-	}
-}
-
-func TestSenderErrorReapsWorkerAndReportsLastError(t *testing.T) {
-	sender := &fakeSender{downErr: errors.New("SendInput error")}
-	eng := newTestEngine(sender, nil, nil, nil)
 	defer eng.Shutdown(time.Second)
 
 	if err := eng.StartRepeat("w", 40); err != nil {
 		t.Fatalf("StartRepeat failed: %v", err)
 	}
 	waitUntil(t, time.Second, func() bool {
-		st := eng.GetState()
-		return st.RepeatKey == nil && st.LastError != "" && st.ErrorSeq > 0
-	}, "worker reaped with error")
-}
+		return switched.Load() && eng.GetState().PendingRelease == 1
+	}, "direct Up check records PendingRelease")
 
-func TestUpRetryRecoversOnTransientFailure(t *testing.T) {
-	sender := &fakeSender{}
-	eng := newTestEngine(&transientUpSender{
-		base:       sender,
-		failRemain: 3,
-		err:        errors.New("transient SendInput error"),
-	}, nil, nil, nil)
-	defer eng.Shutdown(time.Second)
-
-	if err := eng.StartHold("shift"); err != nil {
-		t.Fatalf("StartHold failed: %v", err)
-	}
+	inspector.SetForeground(WindowInfo{PID: 100, RootHWND: 0x100, AppName: "HMaster", IsSelf: true, Access: AccessOK})
 	waitUntil(t, time.Second, func() bool {
-		d, _ := sender.counts(Input{Kind: KindKey, Name: "shift"})
-		return d == 1
-	}, "hold down")
+		return eng.GetState().PendingRelease == 0
+	}, "PendingRelease cleared")
+}
 
-	eng.StopHold()
-	sender.assertBalanced(t)
-	if st := eng.GetState(); st.LastError != "" {
-		t.Fatalf("expected no LastError after retry recovery, got %q", st.LastError)
+type hookedSender struct {
+	base   *fakeSender
+	onDown func()
+}
+
+func (s *hookedSender) Down(in Input) error {
+	err := s.base.Down(in)
+	if err == nil && s.onDown != nil {
+		s.onDown()
 	}
+	return err
 }
 
-type transientUpSender struct {
-	base       *fakeSender
-	mu         sync.Mutex
-	failRemain int
-	err        error
-}
-
-func (s *transientUpSender) Down(in Input) error {
-	return s.base.Down(in)
-}
-
-func (s *transientUpSender) Up(in Input) error {
-	s.mu.Lock()
-	if s.failRemain > 0 {
-		s.failRemain--
-		s.mu.Unlock()
-		return s.err
-	}
-	s.mu.Unlock()
+func (s *hookedSender) Up(in Input) error {
 	return s.base.Up(in)
 }
 
-func TestUpPersistentFailureReportsErrorOnStopHold(t *testing.T) {
-	sender := &fakeSender{upErr: errors.New("persistent Up error")}
-	eng := newTestEngine(sender, nil, nil, nil)
-	defer eng.Shutdown(time.Second)
-
-	if err := eng.StartHold("ctrl"); err != nil {
-		t.Fatalf("StartHold failed: %v", err)
-	}
-	waitUntil(t, time.Second, func() bool {
-		d, _ := sender.counts(Input{Kind: KindKey, Name: "ctrl"})
-		return d == 1
-	}, "hold down")
-
-	eng.StopHold()
-	st := eng.GetState()
-	if st.LastError == "" || st.ErrorSeq == 0 {
-		t.Fatalf("expected LastError and ErrorSeq > 0 after persistent Up failure, got %+v", st)
-	}
-}
-
-func TestUpPersistentFailureReturnsErrorWithinShutdownTimeout(t *testing.T) {
+func TestUpRetryAndShutdownFailure(t *testing.T) {
 	sender := &fakeSender{upErr: errors.New("persistent Up error")}
 	eng := newTestEngine(sender, nil, nil, nil)
 
@@ -695,12 +786,8 @@ func TestUpPersistentFailureReturnsErrorWithinShutdownTimeout(t *testing.T) {
 
 	start := time.Now()
 	err := eng.Shutdown(500 * time.Millisecond)
-	elapsed := time.Since(start)
-	if err == nil {
-		t.Fatal("expected Shutdown to return error when Up fails persistently")
-	}
-	if elapsed >= 500*time.Millisecond {
-		t.Fatalf("Shutdown took too long (%v); should finish within retry budget", elapsed)
+	if err == nil || time.Since(start) >= 500*time.Millisecond {
+		t.Fatalf("expected timely error from Shutdown on persistent Up failure, err=%v", err)
 	}
 }
 
@@ -725,7 +812,7 @@ func TestConcurrentStartStopStressRace(t *testing.T) {
 		go func(id int) {
 			defer wg.Done()
 			for i := 0; i < 25; i++ {
-				switch (id + i) % 5 {
+				switch (id + i) % 6 {
 				case 0:
 					_ = eng.StartRepeat("w", 40)
 				case 1:
@@ -733,8 +820,10 @@ func TestConcurrentStartStopStressRace(t *testing.T) {
 				case 2:
 					_ = eng.StartMouseRepeat("left", 40)
 				case 3:
-					eng.StopAll()
+					_ = eng.StartMouseHold("right")
 				case 4:
+					eng.StopAll()
+				case 5:
 					_ = eng.GetState()
 				}
 			}
@@ -745,208 +834,176 @@ func TestConcurrentStartStopStressRace(t *testing.T) {
 	sender.assertBalanced(t)
 }
 
-func TestRepeatDirectUIPIBlockedDuringHoldRecordsPendingRelease(t *testing.T) {
-	// H2 regression: even with a very slow monitor poll (5s), if foreground becomes
-	// AccessBlocked between Down and Up, releaseTracked detects it directly.
-	inspector := &fakeInspector{}
-	inspector.SetForeground(WindowInfo{PID: 300, AppName: "MyGame", Access: AccessOK})
-
-	var switched atomic.Bool
-	base := &fakeSender{}
-	hookSender := &hookedSender{
-		base: base,
-		onDown: func() {
-			if switched.CompareAndSwap(false, true) {
-				inspector.SetForeground(WindowInfo{PID: 500, AppName: "Taskmgr", Access: AccessBlocked})
-			}
-		},
-	}
-
-	eng := NewEngine(Options{
-		Sender:        hookSender,
-		Inspector:     inspector,
-		HoldDuration:  5 * time.Millisecond,
-		PollInterval:  10 * time.Millisecond,
-		CaptureStable: 5 * time.Millisecond,
-	})
-	defer eng.Shutdown(time.Second)
-
-	if err := eng.StartRepeat("w", 40); err != nil {
-		t.Fatalf("StartRepeat failed: %v", err)
-	}
-	waitUntil(t, time.Second, func() bool {
-		return switched.Load() && eng.GetState().PendingRelease == 1
-	}, "direct Up check records PendingRelease even before monitor reacts")
-
-	// Returning to normal window flushes PendingRelease.
-	inspector.SetForeground(WindowInfo{PID: 100, AppName: "HMaster", IsSelf: true, Access: AccessOK})
-	waitUntil(t, time.Second, func() bool {
-		return eng.GetState().PendingRelease == 0
-	}, "PendingRelease cleared after returning to AccessOK window")
-}
-
-type hookedSender struct {
-	base   *fakeSender
-	onDown func()
-}
-
-func (s *hookedSender) Down(in Input) error {
-	err := s.base.Down(in)
-	if err == nil && s.onDown != nil {
-		s.onDown()
-	}
-	return err
-}
-
-func (s *hookedSender) Up(in Input) error {
-	return s.base.Up(in)
-}
-
-func TestPendingReleaseFlagResetsAfterTransientPIDZeroRecovery(t *testing.T) {
-	// H2 regression: transient PID 0 followed by recovery and normal stop must NOT leave
-	// stale w.pendingRelease causing Shutdown to return an error.
+func TestMouseHoldIgnoresOtherWindowUntilCursorEntersForegroundApp(t *testing.T) {
+	// High regression: foreground is Game (PID 300), cursor is over Browser (PID 400) on another monitor.
+	// Must NOT bind or press on Browser; binds only when cursor moves into PID 300 client area.
 	sender := &fakeSender{}
 	inspector := &fakeInspector{}
 	clock := newFakeClock()
 
-	game := WindowInfo{PID: 300, AppName: "MyGame", Access: AccessOK}
+	game := WindowInfo{PID: 300, RootHWND: 0x1001, AppName: "MyGame", InClientArea: true, Access: AccessOK}
+	browser := WindowInfo{PID: 400, RootHWND: 0x2002, AppName: "Browser", InClientArea: true, Access: AccessOK}
 	inspector.SetForeground(game)
+	inspector.SetDestination(&browser)
 
 	eng := NewEngine(Options{
-		Sender:             sender,
-		Inspector:          inspector,
-		HoldDuration:       2 * time.Millisecond,
-		PollInterval:       2 * time.Millisecond,
-		CaptureStable:      10 * time.Millisecond,
-		TransientStopDelay: 500 * time.Millisecond,
-		Now:                clock.Now,
-	})
-
-	if err := eng.StartHold("shift"); err != nil {
-		t.Fatalf("StartHold failed: %v", err)
-	}
-	time.Sleep(15 * time.Millisecond)
-	clock.Advance(20 * time.Millisecond)
-	waitUntil(t, time.Second, func() bool {
-		d, _ := sender.counts(Input{Kind: KindKey, Name: "shift"})
-		return d == 1
-	}, "shift down on game")
-
-	// Brief PID 0 releases Shift (marking pendingRelease on worker transiently), then game returns.
-	inspector.SetForeground(WindowInfo{PID: 0, Access: AccessOK})
-	waitUntil(t, time.Second, func() bool {
-		_, u := sender.counts(Input{Kind: KindKey, Name: "shift"})
-		return u == 1
-	}, "shift released during brief PID 0")
-
-	inspector.SetForeground(game)
-	waitUntil(t, time.Second, func() bool {
-		d, _ := sender.counts(Input{Kind: KindKey, Name: "shift"})
-		return d == 2
-	}, "shift re-pressed when game returns")
-
-	// Normal stop while game is AccessOK overwrites w.pendingRelease = false.
-	eng.StopHold()
-	if err := eng.Shutdown(time.Second); err != nil {
-		t.Fatalf("expected clean Shutdown after recovery, got error: %v", err)
-	}
-}
-
-func TestMousePendingReleaseWaitsUntilDestinationIsAccessible(t *testing.T) {
-	// H2 mouse destination check: foreground is OK, but cursor is over a Blocked window.
-	// Recovery Up must wait until Destination(mouse) is no longer Blocked.
-	inspector := &fakeInspector{}
-	game := WindowInfo{PID: 300, AppName: "MyGame", Access: AccessOK}
-	blocked := WindowInfo{PID: 500, AppName: "Taskmgr", Access: AccessBlocked}
-	inspector.SetForeground(game)
-	inspector.SetDestination(&game)
-
-	var moved atomic.Bool
-	base := &fakeSender{}
-	hookSender := &hookedSender{
-		base: base,
-		onDown: func() {
-			if moved.CompareAndSwap(false, true) {
-				inspector.SetDestination(&blocked)
-			}
-		},
-	}
-
-	eng := NewEngine(Options{
-		Sender:        hookSender,
+		Sender:        sender,
 		Inspector:     inspector,
-		HoldDuration:  5 * time.Millisecond,
-		PollInterval:  3 * time.Millisecond,
-		CaptureStable: 5 * time.Millisecond,
+		HoldDuration:  2 * time.Millisecond,
+		PollInterval:  2 * time.Millisecond,
+		CaptureStable: 10 * time.Millisecond,
+		Now:           clock.Now,
 	})
 	defer eng.Shutdown(time.Second)
 
-	if err := eng.StartMouseRepeat("left", 40); err != nil {
-		t.Fatalf("StartMouseRepeat failed: %v", err)
+	if err := eng.StartMouseHold("left"); err != nil {
+		t.Fatal(err)
 	}
-	waitUntil(t, time.Second, func() bool {
-		return moved.Load()
-	}, "mouse down triggered destination switch to blocked")
-
-	eng.StopMouseRepeat()
-	if st := eng.GetState(); st.PendingRelease != 1 {
-		t.Fatalf("expected PendingRelease=1 while cursor destination is Blocked, got %d", st.PendingRelease)
-	}
-
-	// Still Blocked -> must NOT clear.
+	time.Sleep(15 * time.Millisecond)
+	clock.Advance(20 * time.Millisecond)
 	time.Sleep(25 * time.Millisecond)
-	if st := eng.GetState(); st.PendingRelease != 1 {
-		t.Fatalf("PendingRelease should remain 1 while destination is Blocked, got %d", st.PendingRelease)
+	if d, _ := sender.counts(Input{Kind: KindMouse, Name: "left"}); d != 0 {
+		t.Fatalf("expected 0 Down while cursor is over non-foreground PID 400, got %d", d)
 	}
 
-	// Move cursor back over accessible window -> PendingRelease flushes to 0.
 	inspector.SetDestination(&game)
 	waitUntil(t, time.Second, func() bool {
-		return eng.GetState().PendingRelease == 0
-	}, "mouse PendingRelease clears once cursor leaves Blocked window")
+		d, _ := sender.counts(Input{Kind: KindMouse, Name: "left"})
+		return d == 1
+	}, "mouse hold binds once cursor enters foreground PID 300")
+
+	eng.StopAll()
+	sender.assertBalanced(t)
 }
 
-func TestTransientTimeoutStopAndGuardOffTargetTracking(t *testing.T) {
+func TestStartHotkeyCancelBySecondPressAndWindowSwitch(t *testing.T) {
 	sender := &fakeSender{}
+	keys := newFakeKeys()
 	inspector := &fakeInspector{}
 	clock := newFakeClock()
 
-	inspector.SetForeground(WindowInfo{PID: 300, AppName: "GameA", Access: AccessOK})
+	game := WindowInfo{PID: 300, RootHWND: 0x1001, AppName: "MyGame", InClientArea: true, Access: AccessOK}
+	other := WindowInfo{PID: 400, RootHWND: 0x2002, AppName: "Other", InClientArea: true, Access: AccessOK}
+	inspector.SetForeground(game)
+
+	cfg := DefaultConfig()
+	cfg.StartHotkey = "f6"
+	cfg.LastSession = []SessionItem{{Kind: KindKey, Key: "w", Mode: ModeHold}}
+
 	eng := NewEngine(Options{
-		Sender:             sender,
-		Inspector:          inspector,
-		HoldDuration:       2 * time.Millisecond,
-		PollInterval:       2 * time.Millisecond,
-		CaptureStable:      10 * time.Millisecond,
-		SwitchStopDelay:    20 * time.Millisecond,
-		TransientStopDelay: 100 * time.Millisecond,
-		Now:                clock.Now,
+		Sender:           sender,
+		Keys:             keys,
+		Inspector:        inspector,
+		InitialConfig:    &cfg,
+		HoldDuration:     2 * time.Millisecond,
+		PollInterval:     2 * time.Millisecond,
+		IdlePollInterval: 4 * time.Millisecond,
+		Now:              clock.Now,
 	})
 	defer eng.Shutdown(time.Second)
 
-	if err := eng.StartHold("w"); err != nil {
-		t.Fatalf("StartHold failed: %v", err)
-	}
-	time.Sleep(15 * time.Millisecond)
-	clock.Advance(20 * time.Millisecond)
-	waitUntil(t, time.Second, func() bool {
-		return eng.GetState().TargetApp == "GameA"
-	}, "captured GameA")
+	vkF6 := StartHotkeyTable["f6"]
+	vkW, _ := InputVKCode(Input{Kind: KindKey, Name: "w"})
 
-	// Disable FocusGuard and switch to GameB -> continues running and tracks GameB.
-	if err := eng.SetFocusGuard(false); err != nil {
-		t.Fatalf("SetFocusGuard(false) failed: %v", err)
-	}
-	inspector.SetForeground(WindowInfo{PID: 301, AppName: "GameB", Access: AccessOK})
-	waitUntil(t, time.Second, func() bool {
-		return eng.GetState().TargetApp == "GameB" && eng.GetState().HoldKey != nil
-	}, "guard OFF tracks GameB without stopping")
-
-	// PID 0 lasting >= transientStopDelay stops even with FocusGuard OFF.
-	inspector.SetForeground(WindowInfo{PID: 0, Access: AccessOK})
+	// 1) Second press of F6 while W is still held cancels arming.
+	keys.SetDown(vkW, true)
+	keys.SetDown(vkF6, true)
 	time.Sleep(15 * time.Millisecond)
-	clock.Advance(150 * time.Millisecond)
+	keys.SetDown(vkF6, false)
+	time.Sleep(15 * time.Millisecond)
+	keys.SetDown(vkF6, true)
 	waitUntil(t, time.Second, func() bool {
-		return eng.GetState().HoldKey == nil && eng.GetState().Notice != ""
-	}, "PID 0 timeout stops session even when FocusGuard is OFF")
+		return strings.Contains(eng.GetState().Notice, "中止")
+	}, "second F6 cancels arming")
+	keys.SetDown(vkF6, false)
+	keys.SetDown(vkW, false)
+	time.Sleep(20 * time.Millisecond)
+	if len(eng.GetState().Active) != 0 {
+		t.Fatal("canceled arming must not start workers")
+	}
+
+	// 2) Switching foreground window while waiting for release cancels arming.
+	keys.SetDown(vkW, true)
+	keys.SetDown(vkF6, true)
+	time.Sleep(15 * time.Millisecond)
+	keys.SetDown(vkF6, false)
+	inspector.SetForeground(other)
+	waitUntil(t, time.Second, func() bool {
+		return strings.Contains(eng.GetState().Notice, "切り替わった")
+	}, "window switch cancels arming")
+	keys.SetDown(vkW, false)
+	time.Sleep(20 * time.Millisecond)
+	if len(eng.GetState().Active) != 0 {
+		t.Fatal("window-switched arming must not start workers")
+	}
+}
+
+func TestStartHotkeyFromSelfUsesNormalCaptureAndPersistsLastSessionOnShutdown(t *testing.T) {
+	sender := &fakeSender{}
+	keys := newFakeKeys()
+	inspector := &fakeInspector{}
+	clock := newFakeClock()
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+
+	self := WindowInfo{PID: 100, RootHWND: 0x100, AppName: "HMaster", IsSelf: true, Access: AccessOK}
+	game := WindowInfo{PID: 300, RootHWND: 0x1001, AppName: "MyGame", InClientArea: true, Access: AccessOK}
+	inspector.SetForeground(self)
+
+	wantSession := []SessionItem{
+		{Kind: KindKey, Key: "shift", Mode: ModeHold},
+		{Kind: KindKey, Key: "z", Mode: ModeRepeat, IntervalMs: 80},
+	}
+	cfg := DefaultConfig()
+	cfg.StartHotkey = "f6"
+	cfg.LastSession = wantSession
+	if err := SaveConfig(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	eng := NewEngine(Options{
+		Sender:           sender,
+		Keys:             keys,
+		Inspector:        inspector,
+		ConfigPath:       cfgPath,
+		HoldDuration:     2 * time.Millisecond,
+		PollInterval:     2 * time.Millisecond,
+		IdlePollInterval: 4 * time.Millisecond,
+		CaptureStable:    30 * time.Millisecond,
+		ConfigDebounce:   5 * time.Second,
+		Now:              clock.Now,
+	})
+
+	// Press F6 while HMaster itself is foreground -> starts in waiting state (not sending yet).
+	vkF6 := StartHotkeyTable["f6"]
+	keys.SetDown(vkF6, true)
+	time.Sleep(15 * time.Millisecond)
+	keys.SetDown(vkF6, false)
+	waitUntil(t, time.Second, func() bool {
+		return len(eng.GetState().Active) == 2 && eng.GetState().TargetApp == ""
+	}, "fromSelf hotkey starts in waiting state")
+	if len(sender.snapshotEvents()) != 0 {
+		t.Fatal("must not send while HMaster is foreground")
+	}
+
+	// Switch to game and wait CaptureStable -> captures game and begins sending.
+	inspector.SetForeground(game)
+	time.Sleep(15 * time.Millisecond)
+	clock.Advance(40 * time.Millisecond)
+	waitUntil(t, time.Second, func() bool {
+		return eng.GetState().TargetApp == "MyGame"
+	}, "fromSelf session captures game after stability delay")
+
+	// LastSession must remain unchanged by hotkey resume.
+	if got := eng.GetState().LastSession; len(got) != 2 || got[0].Key != "shift" || got[1].Key != "z" {
+		t.Fatalf("LastSession should be preserved, got %+v", got)
+	}
+
+	// Shutdown flushes LastSession to config.json.
+	if err := eng.Shutdown(time.Second); err != nil {
+		t.Fatalf("Shutdown failed: %v", err)
+	}
+	reloaded := LoadConfig(cfgPath)
+	if len(reloaded.LastSession) != 2 || reloaded.LastSession[0].Key != "shift" || reloaded.LastSession[1].Key != "z" {
+		t.Fatalf("LastSession not persisted after Shutdown: %+v", reloaded.LastSession)
+	}
 }

@@ -40,7 +40,7 @@ func (a *App) startup(ctx context.Context) {
 }
 
 // shutdown stops all active automation and waits up to 2 seconds for every
-// pressed key/mouse button to be released before the process exits.
+// pressed key/mouse button to be released and config to be flushed before exiting.
 func (a *App) shutdown(ctx context.Context) {
 	a.ctxMu.Lock()
 	a.ctx = nil
@@ -84,16 +84,16 @@ func (a *App) StartMouseRepeat(buttonType string, intervalMs int) error {
 	return a.engine.StartMouseRepeat(buttonType, intervalMs)
 }
 
-func (a *App) StopRepeat() {
-	a.engine.StopRepeat()
+func (a *App) StartMouseHold(buttonType string) error {
+	return a.engine.StartMouseHold(buttonType)
 }
 
-func (a *App) StopHold() {
-	a.engine.StopHold()
+func (a *App) StopKey(codeName string) {
+	a.engine.StopKey(codeName)
 }
 
-func (a *App) StopMouseRepeat() {
-	a.engine.StopMouseRepeat()
+func (a *App) StopMouse(buttonType string) {
+	a.engine.StopMouse(buttonType)
 }
 
 func (a *App) StopAll() {
@@ -104,8 +104,20 @@ func (a *App) SetStopKey(keyName string) error {
 	return a.engine.SetStopKey(keyName)
 }
 
+func (a *App) SetStartHotkey(keyName string) error {
+	return a.engine.SetStartHotkey(keyName)
+}
+
 func (a *App) SetFocusGuard(enabled bool) error {
 	return a.engine.SetFocusGuard(enabled)
+}
+
+func (a *App) GetPreferences() macro.Preferences {
+	return a.engine.GetPreferences()
+}
+
+func (a *App) UpdatePreferences(prefs macro.Preferences) error {
+	return a.engine.UpdatePreferences(prefs)
 }
 
 func (a *App) GetState() macro.Snapshot {

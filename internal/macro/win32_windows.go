@@ -49,6 +49,8 @@ var (
 	procGetAncestor              = modUser32.NewProc("GetAncestor")
 	procGetWindowThreadProcessId = modUser32.NewProc("GetWindowThreadProcessId")
 	procGetClassNameW            = modUser32.NewProc("GetClassNameW")
+	procGetClientRect            = modUser32.NewProc("GetClientRect")
+	procClientToScreen           = modUser32.NewProc("ClientToScreen")
 
 	modKernel32                    = syscall.NewLazyDLL("kernel32.dll")
 	procGetCurrentProcess          = modKernel32.NewProc("GetCurrentProcess")
@@ -99,6 +101,13 @@ type keybdInputUnion struct {
 type mouseInputUnion struct {
 	Type uint32
 	MI   mouseInput
+}
+
+type rect struct {
+	Left   int32
+	Top    int32
+	Right  int32
+	Bottom int32
 }
 
 type point struct {
@@ -240,7 +249,9 @@ func (p *Win32Platform) IsKeyDown(vk uint16) bool {
 // Foreground returns OS-level facts about the current foreground window.
 func (p *Win32Platform) Foreground() WindowInfo {
 	hwnd, _, _ := procGetForegroundWindow.Call()
-	return p.inspectHWND(hwnd)
+	info := p.inspectHWND(hwnd)
+	info.InClientArea = true
+	return info
 }
 
 // Destination returns OS-level facts about the window that would receive `in`.
@@ -255,7 +266,11 @@ func (p *Win32Platform) Destination(in Input) WindowInfo {
 			return WindowInfo{Access: AccessUnknown}
 		}
 		hwnd := windowFromPoint(pt)
-		return p.inspectHWND(hwnd)
+		info := p.inspectHWND(hwnd)
+		if info.RootHWND != 0 {
+			info.InClientArea = isPointInClientRect(info.RootHWND, pt)
+		}
+		return info
 	default:
 		return WindowInfo{}
 	}
@@ -277,20 +292,22 @@ func (p *Win32Platform) inspectHWND(hwnd uintptr) WindowInfo {
 	var pid uint32
 	procGetWindowThreadProcessId.Call(root, uintptr(unsafe.Pointer(&pid)))
 	if pid == 0 {
-		return WindowInfo{Transient: transient}
+		return WindowInfo{RootHWND: root, Transient: transient}
 	}
 	if pid == p.selfPID {
 		return WindowInfo{
-			PID:     pid,
-			AppName: "HMaster",
-			IsSelf:  true,
-			Access:  AccessOK,
+			PID:      pid,
+			RootHWND: root,
+			AppName:  "HMaster",
+			IsSelf:   true,
+			Access:   AccessOK,
 		}
 	}
 
 	cached := p.lookupProcess(pid)
 	return WindowInfo{
 		PID:       pid,
+		RootHWND:  root,
 		AppName:   cached.appName,
 		IsSelf:    false,
 		Transient: transient,
@@ -418,6 +435,23 @@ func windowClassName(hwnd uintptr) string {
 func isTransientClass(name string) bool {
 	_, ok := transientWindowClasses[name]
 	return ok
+}
+
+func isPointInClientRect(hwnd uintptr, pt point) bool {
+	var rc rect
+	ok, _, _ := procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+	if ok == 0 {
+		return false
+	}
+	tl := point{X: rc.Left, Y: rc.Top}
+	br := point{X: rc.Right, Y: rc.Bottom}
+	if ok1, _, _ := procClientToScreen.Call(hwnd, uintptr(unsafe.Pointer(&tl))); ok1 == 0 {
+		return false
+	}
+	if ok2, _, _ := procClientToScreen.Call(hwnd, uintptr(unsafe.Pointer(&br))); ok2 == 0 {
+		return false
+	}
+	return pt.X >= tl.X && pt.X < br.X && pt.Y >= tl.Y && pt.Y < br.Y
 }
 
 func windowFromPoint(pt point) uintptr {

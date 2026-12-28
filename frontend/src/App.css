@@ -34,14 +34,14 @@
     height: 100%;
     max-width: 920px;
     margin: 0 auto;
-    padding: 14px 18px 12px;
+    padding: 14px 18px 14px;
     display: flex;
     flex-direction: column;
     gap: 10px;
 }
 
 /* ==========================================================================
-   1. Top Status Bar & Fixed Notice Row
+   1. Top Status Bar & Fixed 2-Line Notice Row
    ========================================================================== */
 .top-bar {
     display: flex;
@@ -54,17 +54,16 @@
 .target-status {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     min-width: 0;
-    font-size: 0.9rem;
+    flex: 1;
+    font-size: 0.88rem;
     font-weight: 500;
     color: var(--ink-muted);
+    font-variant-numeric: tabular-nums;
 }
 
-.target-status[data-state='running'] {
-    color: var(--ink);
-}
-
+.target-status[data-state='running'],
 .target-status[data-state='waiting'] {
     color: var(--ink);
 }
@@ -75,6 +74,7 @@
     border-radius: 50%;
     flex-shrink: 0;
     background: var(--keycap-rim);
+    margin-right: 2px;
 }
 
 .target-status[data-state='running'] .status-dot {
@@ -86,23 +86,30 @@
     border: 2px solid var(--mode-repeat);
 }
 
-.status-text {
-    white-space: nowrap;
+/* Truncate only the app name so the status suffix & count stay visible */
+.status-app {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.status-suffix {
+    flex-shrink: 0;
+    white-space: nowrap;
 }
 
 .top-controls {
     display: flex;
     align-items: center;
-    gap: 14px;
+    gap: 12px;
     flex-shrink: 0;
 }
 
 .guard-toggle {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     background: transparent;
     border: none;
     padding: 3px 2px;
@@ -146,31 +153,32 @@
     background: var(--ink);
 }
 
-.stop-key-control {
+.key-select-control {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     flex-shrink: 0;
 }
 
 .control-label {
     font-size: 0.8rem;
     color: var(--ink-muted);
+    white-space: nowrap;
 }
 
-.stop-key-control select {
+.key-select-control select {
     background: var(--plate);
     color: var(--ink);
     border: 1px solid var(--keycap-rim);
     border-radius: 4px;
-    padding: 4px 10px;
-    font-size: 0.84rem;
+    padding: 4px 8px;
+    font-size: 0.82rem;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     cursor: pointer;
 }
 
-.stop-key-control select:focus-visible,
+.key-select-control select:focus-visible,
 .interval-field input:focus-visible,
 button:focus-visible {
     outline: 2px solid var(--mode-repeat);
@@ -185,10 +193,16 @@ button:focus-visible {
     border: 1px solid transparent;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 10px;
     font-size: 0.8rem;
     line-height: 1.4;
+}
+
+.notice-live {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
 }
 
 .notice-slot.is-empty {
@@ -217,6 +231,9 @@ button:focus-visible {
 
 .notice-text,
 .notice-placeholder {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
     overflow: hidden;
     text-overflow: ellipsis;
 }
@@ -267,9 +284,10 @@ button:focus-visible {
 }
 
 .plate-title {
-    font-size: 0.88rem;
+    font-size: 0.86rem;
     font-weight: 600;
     color: var(--ink);
+    white-space: nowrap;
 }
 
 /* Mode switch (Repeat / Hold) */
@@ -290,10 +308,16 @@ button:focus-visible {
     color: var(--ink-muted);
     border: 1px solid transparent;
     border-radius: 4px;
-    padding: 5px 12px;
+    padding: 5px 10px;
     font-size: 0.84rem;
     font-weight: 600;
     cursor: pointer;
+    white-space: nowrap;
+}
+
+.mode-tab-compact {
+    padding: 4px 8px;
+    font-size: 0.8rem;
 }
 
 .mode-tab:hover {
@@ -324,13 +348,24 @@ button:focus-visible {
     border-top: 2px solid var(--mode-hold);
 }
 
-.tab-active-key {
-    font-size: 0.72rem;
-    padding: 1px 5px;
+/* Fixed-width count badge prevents tab width shifting when count changes */
+.tab-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 4px;
     border-radius: 3px;
-    background: rgba(255, 255, 255, 0.12);
-    color: var(--ink);
+    font-size: 0.74rem;
     font-variant-numeric: tabular-nums;
+    background: transparent;
+    color: transparent;
+}
+
+.tab-count.has-count {
+    background: rgba(255, 255, 255, 0.14);
+    color: var(--ink);
 }
 
 /* Interval input */
@@ -346,6 +381,11 @@ button:focus-visible {
 
 .interval-field.is-hidden {
     visibility: hidden;
+}
+
+.interval-field.is-invalid {
+    border-color: var(--stop-border);
+    background: rgba(184, 58, 58, 0.14);
 }
 
 .interval-field input {
@@ -396,7 +436,6 @@ button:focus-visible {
     justify-content: center;
 }
 
-/* Keycap: crisp rim + bottom physical bevel + top 3px LED slit */
 .keycap {
     position: relative;
     width: 48px;
@@ -487,24 +526,28 @@ button:focus-visible {
     opacity: 0.65;
 }
 
-.keycap.is-hold-active {
+.keycap.is-hold-active,
+.mouse-btn.is-hold-active {
     background: var(--mode-hold-bg);
     border-color: var(--mode-hold);
     box-shadow: none;
     transform: translateY(2px);
 }
 
-.keycap.is-hold-active .keycap-led {
+.keycap.is-hold-active .keycap-led,
+.mouse-btn.is-hold-active .keycap-led {
     border-top: 3px solid var(--mode-hold);
 }
 
-.keycap.is-hold-waiting {
+.keycap.is-hold-waiting,
+.mouse-btn.is-hold-waiting {
     background: var(--keycap);
     border: 2px solid var(--mode-hold);
     box-shadow: 0 2px 0 var(--keycap-bevel);
 }
 
-.keycap.is-hold-waiting .keycap-led {
+.keycap.is-hold-waiting .keycap-led,
+.mouse-btn.is-hold-waiting .keycap-led {
     border-top: 3px solid var(--mode-hold);
     opacity: 0.65;
 }
@@ -517,7 +560,7 @@ button:focus-visible {
 }
 
 /* ==========================================================================
-   4. Right Column: Mouse Repeat & Emergency Stop Switch
+   4. Right Column: Mouse Repeat/Hold (2-row header) & Emergency Stop Switch
    ========================================================================== */
 .side-column {
     display: flex;
@@ -528,6 +571,25 @@ button:focus-visible {
 
 .mouse-plate {
     flex: 1;
+}
+
+.mouse-header {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 12px;
+}
+
+.mouse-header-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+}
+
+.mouse-interval-row {
+    display: flex;
+    justify-content: flex-end;
 }
 
 .mouse-actions {

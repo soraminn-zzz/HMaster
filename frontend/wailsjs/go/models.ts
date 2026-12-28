@@ -1,7 +1,10 @@
 export namespace macro {
 	
 	export class ActiveEntry {
+	    kind: string;
 	    key: string;
+	    mode: string;
+	    intervalMs?: number;
 	    waitingTarget: boolean;
 	
 	    static createFrom(source: any = {}) {
@@ -10,17 +13,56 @@ export namespace macro {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.kind = source["kind"];
 	        this.key = source["key"];
+	        this.mode = source["mode"];
+	        this.intervalMs = source["intervalMs"];
 	        this.waitingTarget = source["waitingTarget"];
+	    }
+	}
+	export class Preferences {
+	    keyIntervalMs: number;
+	    mouseIntervalMs: number;
+	    keyboardMode: string;
+	    mouseMode: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Preferences(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.keyIntervalMs = source["keyIntervalMs"];
+	        this.mouseIntervalMs = source["mouseIntervalMs"];
+	        this.keyboardMode = source["keyboardMode"];
+	        this.mouseMode = source["mouseMode"];
+	    }
+	}
+	export class SessionItem {
+	    kind: string;
+	    key: string;
+	    mode: string;
+	    intervalMs?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SessionItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.kind = source["kind"];
+	        this.key = source["key"];
+	        this.mode = source["mode"];
+	        this.intervalMs = source["intervalMs"];
 	    }
 	}
 	export class Snapshot {
 	    seq: number;
-	    repeatKey?: ActiveEntry;
-	    holdKey?: ActiveEntry;
-	    mouseClick?: ActiveEntry;
+	    active: ActiveEntry[];
+	    lastSession: SessionItem[];
 	    targetApp?: string;
 	    stopKey: string;
+	    startHotkey: string;
 	    focusGuard: boolean;
 	    uipiWarning?: string;
 	    warningSeq: number;
@@ -38,11 +80,11 @@ export namespace macro {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.seq = source["seq"];
-	        this.repeatKey = this.convertValues(source["repeatKey"], ActiveEntry);
-	        this.holdKey = this.convertValues(source["holdKey"], ActiveEntry);
-	        this.mouseClick = this.convertValues(source["mouseClick"], ActiveEntry);
+	        this.active = this.convertValues(source["active"], ActiveEntry);
+	        this.lastSession = this.convertValues(source["lastSession"], SessionItem);
 	        this.targetApp = source["targetApp"];
 	        this.stopKey = source["stopKey"];
+	        this.startHotkey = source["startHotkey"];
 	        this.focusGuard = source["focusGuard"];
 	        this.uipiWarning = source["uipiWarning"];
 	        this.warningSeq = source["warningSeq"];

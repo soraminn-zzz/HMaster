@@ -1,6 +1,6 @@
 import { macro } from '../../wailsjs/go/models';
 
-export type KeyboardMode = 'repeat' | 'hold';
+export type ActionMode = 'repeat' | 'hold';
 
 type KeyDef = {
     id: string;
@@ -34,28 +34,29 @@ const ARROW_BOTTOM: KeyDef[] = [
 ];
 
 type Props = {
-    mode: KeyboardMode;
-    repeatKey: macro.ActiveEntry | null;
-    holdKey: macro.ActiveEntry | null;
+    mode: ActionMode;
+    activeKeys: Map<string, macro.ActiveEntry>;
+    canStartMore: boolean;
+    startBlockedByInput: boolean;
     onKeyClick: (keyName: string) => void;
 };
 
-export function VirtualKeyboard({ mode, repeatKey, holdKey, onKeyClick }: Props) {
+export function VirtualKeyboard({
+    mode,
+    activeKeys,
+    canStartMore,
+    startBlockedByInput,
+    onKeyClick,
+}: Props) {
     const renderKey = (def: KeyDef) => {
-        const isRepeat = repeatKey?.key === def.id;
-        const isHold = holdKey?.key === def.id;
-        const isActive = isRepeat || isHold;
+        const entry = activeKeys.get(def.id);
+        const isActive = entry !== undefined;
+        const isRepeat = entry?.mode === 'repeat';
+        const isHold = entry?.mode === 'hold';
+        const isWaiting = Boolean(entry?.waitingTarget);
 
-        const isWaiting =
-            (isRepeat && Boolean(repeatKey?.waitingTarget)) ||
-            (isHold && Boolean(holdKey?.waitingTarget));
-
-        const slotOccupied =
-            (mode === 'repeat' && repeatKey !== null) ||
-            (mode === 'hold' && holdKey !== null);
-
-        // An active key is ALWAYS clickable to stop it, regardless of the selected mode tab.
-        const disabled = !isActive && slotOccupied;
+        // Any currently active key is always clickable to stop it, regardless of selected mode tab.
+        const disabled = !isActive && (!canStartMore || startBlockedByInput);
 
         const classes = ['keycap'];
         if (def.widthClass) classes.push(def.widthClass);
@@ -66,10 +67,11 @@ export function VirtualKeyboard({ mode, repeatKey, holdKey, onKeyClick }: Props)
         }
         if (disabled) classes.push('is-disabled');
 
-        let title = `${def.label} を${mode === 'repeat' ? '連打' : '長押し'}開始`;
-        if (isRepeat) title = `${def.label} の連打を止める`;
-        else if (isHold) title = `${def.label} の長押しを止める`;
-        else if (disabled) title = '現在のモードで別のキーが作動中です';
+        let ariaLabel = `${def.label} を${mode === 'repeat' ? '連打' : '長押し'}開始`;
+        if (isRepeat) ariaLabel = `${def.label} 連打中、押すと停止`;
+        else if (isHold) ariaLabel = `${def.label} 長押し中、押すと停止`;
+        else if (!canStartMore) ariaLabel = '同時作動の上限（8件）に達しています';
+        else if (startBlockedByInput) ariaLabel = '連打間隔を正しく入力してください';
 
         return (
             <button
@@ -78,7 +80,8 @@ export function VirtualKeyboard({ mode, repeatKey, holdKey, onKeyClick }: Props)
                 className={classes.join(' ')}
                 disabled={disabled}
                 aria-pressed={isActive}
-                title={title}
+                aria-label={ariaLabel}
+                title={ariaLabel}
                 onClick={() => onKeyClick(def.id)}
             >
                 <span className="keycap-led" aria-hidden="true" />

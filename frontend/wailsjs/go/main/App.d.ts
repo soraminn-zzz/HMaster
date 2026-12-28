@@ -3,13 +3,19 @@
 
 import {macro} from '../models';
 
+export function GetPreferences():Promise<macro.Preferences>;
+
 export function GetState():Promise<macro.Snapshot>;
 
 export function SetFocusGuard(arg1:boolean):Promise<void>;
 
+export function SetStartHotkey(arg1:string):Promise<void>;
+
 export function SetStopKey(arg1:string):Promise<void>;
 
 export function StartHold(arg1:string):Promise<void>;
+
+export function StartMouseHold(arg1:string):Promise<void>;
 
 export function StartMouseRepeat(arg1:string,arg2:number):Promise<void>;
 
@@ -17,8 +23,8 @@ export function StartRepeat(arg1:string,arg2:number):Promise<void>;
 
 export function StopAll():Promise<void>;
 
-export function StopHold():Promise<void>;
+export function StopKey(arg1:string):Promise<void>;
 
-export function StopMouseRepeat():Promise<void>;
+export function StopMouse(arg1:string):Promise<void>;
 
-export function StopRepeat():Promise<void>;
+export function UpdatePreferences(arg1:macro.Preferences):Promise<void>;
