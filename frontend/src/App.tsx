@@ -1,248 +1,493 @@
-import { useState, useEffect } from 'react'; // ★ useEffect を追加
-import { StartRepeat, StopRepeat, StartHold, StopHold, StartMouseRepeat, StopMouseRepeat} from '../wailsjs/go/main/App';
-import { EventsOn } from '../wailsjs/runtime/runtime'; // ★ Wailsのイベント受信機能をインポート
+import { useState, useEffect, useRef, useCallback } from 'react';
+import {
+    GetState,
+    SetFocusGuard,
+    SetStopKey,
+    StartRepeat,
+    StopRepeat,
+    StartHold,
+    StopHold,
+    StartMouseRepeat,
+    StopMouseRepeat,
+    StopAll,
+} from '../wailsjs/go/main/App';
+import { macro } from '../wailsjs/go/models';
+import { EventsOn } from '../wailsjs/runtime/runtime';
+import { VirtualKeyboard, KeyboardMode } from './components/VirtualKeyboard';
 import './App.css';
 
-function App() {
-    const [msec, setMsec] = useState(500);
-    const [mouseMsec, setMouseMsec] = useState(500);
+const MIN_INTERVAL_MS = 40;
+const MAX_INTERVAL_MS = 3600000;
 
-    // 現在どのキー・マウスを連打しているかを記録する状態
-    const [repeatingKey, setRepeatingKey] = useState<string | null>(null);
-    const [repeatingMouse, setRepeatingMouse] = useState<string | null>(null);
+const STOP_KEY_OPTIONS = [
+    { id: 'f8', label: 'F8' },
+    { id: 'f9', label: 'F9' },
+    { id: 'esc', label: 'Esc' },
+] as const;
 
-    // 現在どのキーを長押し（ホールド）しているかを記録する状態
-    const [holdingKey, setHoldingKey] = useState<string | null>(null);
+type BannerState = {
+    kind: 'info' | 'warning' | 'error';
+    text: string;
+} | null;
 
-    // 連打・長押しのすべてを安全に一括解除するブレーキ関数
-    const handleAllStop = () => {
-        StopRepeat();
-        StopHold();
-        StopMouseRepeat();
-        setRepeatingKey(null);
-        setRepeatingMouse(null);
-        setHoldingKey(null); // 画面上の表示もすべてリセット
+type SnapshotState = {
+    seq: number;
+    repeatKey: macro.ActiveEntry | null;
+    holdKey: macro.ActiveEntry | null;
+    mouseClick: macro.ActiveEntry | null;
+    targetApp: string;
+    stopKey: string;
+    focusGuard: boolean;
+    uipiWarning: string;
+    warningSeq: number;
+    notice: string;
+    noticeKind: string;
+    noticeSeq: number;
+    lastError: string;
+    errorSeq: number;
+    pendingRelease: number;
+};
+
+const EMPTY_SNAPSHOT: SnapshotState = {
+    seq: 0,
+    repeatKey: null,
+    holdKey: null,
+    mouseClick: null,
+    targetApp: '',
+    stopKey: 'f8',
+    focusGuard: true,
+    uipiWarning: '',
+    warningSeq: 0,
+    notice: '',
+    noticeKind: '',
+    noticeSeq: 0,
+    lastError: '',
+    errorSeq: 0,
+    pendingRelease: 0,
+};
+
+function normalizeSnapshot(raw: Partial<macro.Snapshot> | null | undefined): SnapshotState {
+    if (!raw) return EMPTY_SNAPSHOT;
+    return {
+        seq: typeof raw.seq === 'number' ? raw.seq : 0,
+        repeatKey: raw.repeatKey ?? null,
+        holdKey: raw.holdKey ?? null,
+        mouseClick: raw.mouseClick ?? null,
+        targetApp: raw.targetApp ?? '',
+        stopKey: raw.stopKey || 'f8',
+        focusGuard: typeof raw.focusGuard === 'boolean' ? raw.focusGuard : true,
+        uipiWarning: raw.uipiWarning ?? '',
+        warningSeq: typeof raw.warningSeq === 'number' ? raw.warningSeq : 0,
+        notice: raw.notice ?? '',
+        noticeKind: raw.noticeKind ?? '',
+        noticeSeq: typeof raw.noticeSeq === 'number' ? raw.noticeSeq : 0,
+        lastError: raw.lastError ?? '',
+        errorSeq: typeof raw.errorSeq === 'number' ? raw.errorSeq : 0,
+        pendingRelease: typeof raw.pendingRelease === 'number' ? raw.pendingRelease : 0,
     };
+}
 
-    // ==========================================================================
-    // 📡 【新設】Go側からの「Esc緊急停止イベント」を待ち受けるアンテナ
-    // ==========================================================================
-    useEffect(() => {
-        // Go側の wailsRuntime.EventsEmit(a.ctx, "stopAll") をキャッチする
-        EventsOn("stopAll", () => {
-            console.log("Go側から緊急停止イベントを受信しました。画面表示をリセットします。");
+function formatError(err: unknown): string {
+    if (typeof err === 'string') return err;
+    if (err instanceof Error) return err.message;
+    return String(err);
+}
 
-            // すでにGo側で裏の処理は止まっているので、
-            // ここではフロント側のステート（青い光）をお片付けする
-            setRepeatingKey(null);
-            setRepeatingMouse(null);
-            setHoldingKey(null);
-        });
+function formatStopKeyLabel(stopKey: string): string {
+    const found = STOP_KEY_OPTIONS.find((opt) => opt.id === stopKey);
+    return found ? found.label : stopKey.toUpperCase();
+}
 
-        // 依存配列を空 [] にすることで、アプリ起動時にこの見張り番を1回だけ登録する
+function parseIntervalMs(raw: string): { value?: number; error?: string } {
+    const trimmed = raw.trim();
+    if (trimmed === '') {
+        return { error: `${MIN_INTERVAL_MS}ms 以上で入力してください` };
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed)) {
+        return { error: `${MIN_INTERVAL_MS}ms 以上の整数で入力してください` };
+    }
+    if (parsed < MIN_INTERVAL_MS) {
+        return { error: `${MIN_INTERVAL_MS}ms 以上で入力してください` };
+    }
+    if (parsed > MAX_INTERVAL_MS) {
+        return { error: `${MAX_INTERVAL_MS}ms 以下で入力してください` };
+    }
+    return { value: parsed };
+}
+
+function App() {
+    const [mode, setMode] = useState<KeyboardMode>('repeat');
+    const [msecInput, setMsecInput] = useState('500');
+    const [mouseMsecInput, setMouseMsecInput] = useState('500');
+    const [snapshot, setSnapshot] = useState<SnapshotState>(EMPTY_SNAPSHOT);
+    const [banner, setBanner] = useState<BannerState>(null);
+
+    const lastSeqRef = useRef(0);
+    const lastErrorSeqRef = useRef(0);
+    const lastWarningSeqRef = useRef(0);
+    const lastNoticeSeqRef = useRef(0);
+    const busyRef = useRef(false);
+
+    const applySnapshot = useCallback((raw: Partial<macro.Snapshot> | null | undefined) => {
+        const next = normalizeSnapshot(raw);
+        if (next.seq < lastSeqRef.current) {
+            return;
+        }
+        lastSeqRef.current = next.seq;
+        setSnapshot(next);
+
+        // Update all monotonic sequence counters first, then pick highest-priority message.
+        let picked: BannerState = null;
+        if (next.errorSeq > lastErrorSeqRef.current) {
+            lastErrorSeqRef.current = next.errorSeq;
+            if (next.lastError) {
+                picked = { kind: 'error', text: next.lastError };
+            }
+        }
+        if (next.warningSeq > lastWarningSeqRef.current) {
+            lastWarningSeqRef.current = next.warningSeq;
+            if (!picked && next.uipiWarning) {
+                picked = { kind: 'warning', text: next.uipiWarning };
+            }
+        }
+        if (next.noticeSeq > lastNoticeSeqRef.current) {
+            lastNoticeSeqRef.current = next.noticeSeq;
+            if (!picked && next.notice) {
+                const kind = next.noticeKind === 'warning' ? 'warning' : 'info';
+                picked = { kind, text: next.notice };
+            }
+        }
+        if (picked) {
+            setBanner(picked);
+        }
     }, []);
 
-    // 連打のトグル（ON/OFF）切り替えロジック
-    const handleToggleRepeat = (keyName: string) => {
-        // ボタンからフォーカスを強制的に外す（Enter/Space連打による画面の誤爆防止）
+    useEffect(() => {
+        let active = true;
+
+        const unsubscribe = EventsOn('stateChanged', (raw: macro.Snapshot) => {
+            if (!active) return;
+            applySnapshot(raw);
+        });
+
+        GetState()
+            .then((raw) => {
+                if (!active) return;
+                applySnapshot(raw);
+            })
+            .catch((err) => {
+                if (!active) return;
+                setBanner({ kind: 'error', text: `状態の取得に失敗しました: ${formatError(err)}` });
+            });
+
+        return () => {
+            active = false;
+            unsubscribe();
+        };
+    }, [applySnapshot]);
+
+    const blurActiveElement = () => {
         if (document.activeElement instanceof HTMLElement) {
             document.activeElement.blur();
-        }
-
-        if (repeatingKey === keyName) {
-            StopRepeat();
-            setRepeatingKey(null);
-        } else if (repeatingKey === null) {
-            StartRepeat(keyName, msec);
-            setRepeatingKey(keyName);
         }
     };
 
-    // マウス連打のトグル（ON/OFF）切り替えロジック
-    const handleToggleMouse = (buttonType: string) => {
-        if (document.activeElement instanceof HTMLElement) {
-            document.activeElement.blur();
-        }
-
-        if (repeatingMouse === buttonType) {
-            StopMouseRepeat();
-            setRepeatingMouse(null);
-        } else if (repeatingMouse === null) {
-            StartMouseRepeat(buttonType, mouseMsec);
-            setRepeatingMouse(buttonType);
+    const handleAllStop = async () => {
+        blurActiveElement();
+        try {
+            await StopAll();
+            applySnapshot(await GetState());
+        } catch (err) {
+            setBanner({ kind: 'error', text: formatError(err) });
         }
     };
 
-    // 長押しのトグル（ON/OFF）切り替えロジック
-    const handleToggleHold = (keyName: string) => {
-        // ボタンからフォーカスを強制的に外す（Enter/Space長押しによる画面の誤爆防止）
-        if (document.activeElement instanceof HTMLElement) {
-            document.activeElement.blur();
-        }
+    const handleKeyClick = async (keyName: string) => {
+        blurActiveElement();
+        if (busyRef.current) return;
+        busyRef.current = true;
 
-        if (holdingKey === keyName) {
-            StopHold();
-            setHoldingKey(null);
-        } else if (holdingKey === null) {
-            StartHold(keyName);
-            setHoldingKey(keyName);
+        try {
+            // Clicking any currently active key stops it immediately, even from the other mode tab.
+            if (snapshot.repeatKey?.key === keyName) {
+                await StopRepeat();
+            } else if (snapshot.holdKey?.key === keyName) {
+                await StopHold();
+            } else if (mode === 'repeat') {
+                const { value, error } = parseIntervalMs(msecInput);
+                if (error || value === undefined) {
+                    setBanner({ kind: 'error', text: error ?? '連打間隔が不正です' });
+                    return;
+                }
+                setBanner(null);
+                await StartRepeat(keyName, value);
+            } else {
+                setBanner(null);
+                await StartHold(keyName);
+            }
+            applySnapshot(await GetState());
+        } catch (err) {
+            setBanner({ kind: 'error', text: formatError(err) });
+        } finally {
+            busyRef.current = false;
         }
+    };
+
+    const handleMouseClick = async (buttonType: string) => {
+        blurActiveElement();
+        if (busyRef.current) return;
+        busyRef.current = true;
+
+        try {
+            if (snapshot.mouseClick?.key === buttonType) {
+                await StopMouseRepeat();
+            } else {
+                const { value, error } = parseIntervalMs(mouseMsecInput);
+                if (error || value === undefined) {
+                    setBanner({ kind: 'error', text: error ?? '連打間隔が不正です' });
+                    return;
+                }
+                setBanner(null);
+                await StartMouseRepeat(buttonType, value);
+            }
+            applySnapshot(await GetState());
+        } catch (err) {
+            setBanner({ kind: 'error', text: formatError(err) });
+        } finally {
+            busyRef.current = false;
+        }
+    };
+
+    const handleStopKeyChange = async (newStopKey: string) => {
+        blurActiveElement();
+        try {
+            await SetStopKey(newStopKey);
+            applySnapshot(await GetState());
+        } catch (err) {
+            setBanner({ kind: 'error', text: formatError(err) });
+        }
+    };
+
+    const handleFocusGuardChange = async (enabled: boolean) => {
+        blurActiveElement();
+        try {
+            await SetFocusGuard(enabled);
+            applySnapshot(await GetState());
+        } catch (err) {
+            setBanner({ kind: 'error', text: formatError(err) });
+        }
+    };
+
+    const { repeatKey, holdKey, mouseClick, targetApp, stopKey, focusGuard, pendingRelease } = snapshot;
+    const stopKeyLabel = formatStopKeyLabel(stopKey);
+
+    const activeEntries = [repeatKey, holdKey, mouseClick].filter(
+        (e): e is macro.ActiveEntry => e !== null
+    );
+    const hasActive = activeEntries.length > 0;
+    const allWaiting = hasActive && activeEntries.every((e) => e.waitingTarget);
+
+    let statusText = '待機中';
+    let statusState: 'idle' | 'waiting' | 'running' = 'idle';
+    if (allWaiting) {
+        statusText = targetApp
+            ? `${targetApp} に戻ると再開します`
+            : '使いたいアプリに切り替えると始まります';
+        statusState = 'waiting';
+    } else if (hasActive) {
+        statusText = targetApp ? `${targetApp} に送信中` : '送信中';
+        statusState = 'running';
+    }
+
+    const activeBanner: BannerState =
+        pendingRelease > 0
+            ? {
+                  kind: 'warning',
+                  text: '離せていないキーがあります。通常の画面へ戻るか、該当キーを一度押してください',
+              }
+            : banner;
+
+    const renderMouseButton = (buttonType: 'left' | 'right', label: string) => {
+        const isActive = mouseClick?.key === buttonType;
+        const isWaiting = isActive && Boolean(mouseClick?.waitingTarget);
+        const disabled = mouseClick !== null && !isActive;
+
+        const classes = ['mouse-btn'];
+        if (isActive) {
+            classes.push(isWaiting ? 'is-repeat-waiting' : 'is-repeat-active');
+        }
+        if (disabled) classes.push('is-disabled');
+
+        return (
+            <button
+                type="button"
+                className={classes.join(' ')}
+                disabled={disabled}
+                aria-pressed={isActive}
+                onClick={() => handleMouseClick(buttonType)}
+            >
+                <span className="keycap-led" aria-hidden="true" />
+                <span className="mouse-btn-label">{label}</span>
+            </button>
+        );
     };
 
     return (
-        <div className="app-container">
-            {/* ヘッダーエリア */}
-            <header className="app-header">
-                <div className="title-bar">
-                    <span className="title-text">キー連打・長押しマスター J</span>
-                    <span className="status-badge">準備完了</span>
+        <div className="console-shell">
+            {/* 上部ステータスバー */}
+            <header className="top-bar">
+                <div className="target-status" data-state={statusState}>
+                    <span className="status-dot" aria-hidden="true" />
+                    <span className="status-text">{statusText}</span>
+                </div>
+
+                <div className="top-controls">
+                    <button
+                        type="button"
+                        role="switch"
+                        aria-checked={focusGuard}
+                        className={`guard-toggle ${focusGuard ? 'is-on' : ''}`}
+                        title="別のアプリに切り替えたとき自動で停止します"
+                        onClick={() => handleFocusGuardChange(!focusGuard)}
+                    >
+                        <span className="control-label">別アプリで停止</span>
+                        <span className="toggle-track" aria-hidden="true">
+                            <span className="toggle-thumb" />
+                        </span>
+                    </button>
+
+                    <label className="stop-key-control">
+                        <span className="control-label">停止キー</span>
+                        <select
+                            value={stopKey}
+                            onChange={(e) => handleStopKeyChange(e.target.value)}
+                        >
+                            {STOP_KEY_OPTIONS.map((opt) => (
+                                <option key={opt.id} value={opt.id}>
+                                    {opt.label}
+                                </option>
+                            ))}
+                        </select>
+                    </label>
                 </div>
             </header>
 
-            {/* 2カラム構成の可変ダッシュボード */}
-            <div className="dashboard-grid">
-
-                {/* === 左カラム：メイン制御領域 === */}
-                <div className="left-column">
-
-                    {/* ① キーボード連打設定パネル */}
-                    <section className="panel-box">
-                        <div className="panel-header">
-                            <span className="panel-title">▼ キーボード連打設定</span>
-                            <div className="input-group">
-                                <input
-                                    type="number"
-                                    value={msec}
-                                    onChange={(e) => setMsec(Number(e.target.value))}
-                                    min="1"
-                                />
-                                <span className="unit">ミリ秒</span>
-                            </div>
-                        </div>
-
-                        <div className="virtual-keyboard">
-                            <div className="real-keyboard-wrapper">
-                                <div className="main-keyboard-block">
-                                    <div className="kbd-row row-1">
-                                        <div className="kbd-spacer spacer-w"></div>
-                                        <button className={`key-btn btn-primary ${repeatingKey === 'w' ? 'active-repeat' : ''}`} onClick={() => handleToggleRepeat("w")}>W</button>
-                                    </div>
-                                    <div className="kbd-row row-2">
-                                        <div className="kbd-spacer spacer-a"></div>
-                                        <button className={`key-btn btn-primary ${repeatingKey === 'a' ? 'active-repeat' : ''}`} onClick={() => handleToggleRepeat("a")}>A</button>
-                                        <button className={`key-btn btn-primary ${repeatingKey === 's' ? 'active-repeat' : ''}`} onClick={() => handleToggleRepeat("s")}>S</button>
-                                        <button className={`key-btn btn-primary ${repeatingKey === 'd' ? 'active-repeat' : ''}`} onClick={() => handleToggleRepeat("d")}>D</button>
-                                    </div>
-                                    <div className="kbd-row row-3">
-                                        <button className={`key-btn btn-secondary kbd-width-shift ${repeatingKey === 'shift' ? 'active-repeat' : ''}`} onClick={() => handleToggleRepeat("shift")}>Shift</button>
-                                        <button className={`key-btn btn-primary ${repeatingKey === 'z' ? 'active-repeat' : ''}`} onClick={() => handleToggleRepeat("z")}>Z</button>
-                                        <button className={`key-btn btn-primary ${repeatingKey === 'x' ? 'active-repeat' : ''}`} onClick={() => handleToggleRepeat("x")}>X</button>
-                                        <button className={`key-btn btn-primary ${repeatingKey === 'c' ? 'active-repeat' : ''}`} onClick={() => handleToggleRepeat("c")}>C</button>
-                                    </div>
-                                    <div className="kbd-row row-4">
-                                        <button className={`key-btn btn-secondary kbd-width-ctrl ${repeatingKey === 'ctrl' ? 'active-repeat' : ''}`} onClick={() => handleToggleRepeat("ctrl")}>Ctrl</button>
-                                        <button className={`key-btn btn-secondary kbd-width-space ${repeatingKey === 'space' ? 'active-repeat' : ''}`} onClick={() => handleToggleRepeat("space")}>Space</button>
-                                        <button className={`key-btn btn-secondary kbd-width-enter ${repeatingKey === 'enter' ? 'active-repeat' : ''}`} onClick={() => handleToggleRepeat("enter")}>Enter</button>
-                                    </div>
-                                </div>
-                                <div className="arrow-keyboard-block">
-                                    <div className="kbd-row arrow-row-top">
-                                        <button className={`key-btn btn-primary ${repeatingKey === 'up' ? 'active-repeat' : ''}`} onClick={() => handleToggleRepeat("up")}>↑</button>
-                                    </div>
-                                    <div className="kbd-row arrow-row-bottom">
-                                        <button className={`key-btn btn-primary ${repeatingKey === 'left' ? 'active-repeat' : ''}`} onClick={() => handleToggleRepeat("left")}>←</button>
-                                        <button className={`key-btn btn-primary ${repeatingKey === 'down' ? 'active-repeat' : ''}`} onClick={() => handleToggleRepeat("down")}>↓</button>
-                                        <button className={`key-btn btn-primary ${repeatingKey === 'right' ? 'active-repeat' : ''}`} onClick={() => handleToggleRepeat("right")}>→</button>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </section>
-
-                    {/* ② キーボード長押し設定パネル */}
-                    <section className="panel-box">
-                        <div className="panel-header">
-                            <span className="panel-title">▼ キーボード長押し設定</span>
-                        </div>
-
-                        <div className="virtual-keyboard">
-                            <div className="real-keyboard-wrapper">
-                                <div className="main-keyboard-block">
-                                    <div className="kbd-row row-1">
-                                        <div className="kbd-spacer spacer-w"></div>
-                                        <button className={`key-btn btn-primary ${holdingKey === 'w' ? 'active-hold' : ''}`} onClick={() => handleToggleHold("w")}>W</button>
-                                    </div>
-                                    <div className="kbd-row row-2">
-                                        <div className="kbd-spacer spacer-a"></div>
-                                        <button className={`key-btn btn-primary ${holdingKey === 'a' ? 'active-hold' : ''}`} onClick={() => handleToggleHold("a")}>A</button>
-                                        <button className={`key-btn btn-primary ${holdingKey === 's' ? 'active-hold' : ''}`} onClick={() => handleToggleHold("s")}>S</button>
-                                        <button className={`key-btn btn-primary ${holdingKey === 'd' ? 'active-hold' : ''}`} onClick={() => handleToggleHold("d")}>D</button>
-                                    </div>
-                                    <div className="kbd-row row-3">
-                                        <button className={`key-btn btn-secondary kbd-width-shift ${holdingKey === 'shift' ? 'active-hold' : ''}`} onClick={() => handleToggleHold("shift")}>Shift</button>
-                                        <button className={`key-btn btn-primary ${holdingKey === 'z' ? 'active-hold' : ''}`} onClick={() => handleToggleHold("z")}>Z</button>
-                                        <button className={`key-btn btn-primary ${holdingKey === 'x' ? 'active-hold' : ''}`} onClick={() => handleToggleHold("x")}>X</button>
-                                        <button className={`key-btn btn-primary ${holdingKey === 'c' ? 'active-hold' : ''}`} onClick={() => handleToggleHold("c")}>C</button>
-                                    </div>
-                                    <div className="kbd-row row-4">
-                                        <button className={`key-btn btn-secondary kbd-width-ctrl ${holdingKey === 'ctrl' ? 'active-hold' : ''}`} onClick={() => handleToggleHold("ctrl")}>Ctrl</button>
-                                        <button className={`key-btn btn-secondary kbd-width-space ${holdingKey === 'space' ? 'active-hold' : ''}`} onClick={() => handleToggleHold("space")}>Space</button>
-                                        <button className={`key-btn btn-secondary kbd-width-enter ${holdingKey === 'enter' ? 'active-hold' : ''}`} onClick={() => handleToggleHold("enter")}>Enter</button>
-                                    </div>
-                                </div>
-                                <div className="arrow-keyboard-block">
-                                    <div className="kbd-row arrow-row-top">
-                                        <button className={`key-btn btn-primary ${holdingKey === 'up' ? 'active-hold' : ''}`} onClick={() => handleToggleHold("up")}>↑</button>
-                                    </div>
-                                    <div className="kbd-row arrow-row-bottom">
-                                        <button className={`key-btn btn-primary ${holdingKey === 'left' ? 'active-hold' : ''}`} onClick={() => handleToggleHold("left")}>←</button>
-                                        <button className={`key-btn btn-primary ${holdingKey === 'down' ? 'active-hold' : ''}`} onClick={() => handleToggleHold("down")}>↓</button>
-                                        <button className={`key-btn btn-primary ${holdingKey === 'right' ? 'active-hold' : ''}`} onClick={() => handleToggleHold("right")}>→</button>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </section>
-                </div>
-
-                {/* === 右カラム：サブ機能領域 === */}
-                <div className="right-column">
-
-                    {/* マウス連打設定パネル */}
-                    <section className="panel-box">
-                        <div className="panel-header">
-                            <span className="panel-title">▼ マウス連打設定</span>
-                            <div className="input-group">
-                                <input
-                                    type="number"
-                                    value={mouseMsec}
-                                    onChange={(e) => setMouseMsec(Number(e.target.value))}
-                                    min="1"
-                                />
-                                <span className="unit">ミリ秒</span>
-                            </div>
-                        </div>
-                        <div className="virtual-keyboard">
-                            <div className="keyboard-row">
-                                <button className={`key-btn btn-primary ${repeatingMouse === 'left' ? 'active-repeat' : ''}`} onClick={() => handleToggleMouse("left")}>
-                                    左クリック連打
-                                </button>
-                                <button className={`key-btn btn-primary ${repeatingMouse === 'right' ? 'active-repeat' : ''}`} onClick={() => handleToggleMouse("right")}>
-                                    右クリック連打
-                                </button>
-                            </div>
-                        </div>
-                    </section>
-
-                    {/* 緊急停止ボタン */}
-                    <section className="stop-section">
-                        <button className="btn-stop" onClick={handleAllStop}>
-                            停止
-                        </button>
-                    </section>
-                </div>
-
+            {/* 通知用の固定行（表示切替でレイアウトがずれないよう常に2行分の高さを確保） */}
+            <div className={`notice-slot ${activeBanner ? `kind-${activeBanner.kind}` : 'is-empty'}`} role="status" aria-live="polite">
+                {activeBanner ? (
+                    <>
+                        <span className="notice-text">{activeBanner.text}</span>
+                        {pendingRelease === 0 && (
+                            <button
+                                type="button"
+                                className="notice-close"
+                                aria-label="通知を閉じる"
+                                onClick={() => setBanner(null)}
+                            >
+                                ×
+                            </button>
+                        )}
+                    </>
+                ) : (
+                    <span className="notice-placeholder">
+                        {stopKey === 'esc'
+                            ? 'Ctrl 長押し中の Esc はスタートメニューが開く場合があります'
+                            : `作動中は ${stopKeyLabel} でいつでも停止できます`}
+                    </span>
+                )}
             </div>
+
+            {/* メイン操作面（左: 統合キーボード / 右: マウス連打＆停止スイッチ） */}
+            <main className="console-grid">
+                <section className="plate keyboard-plate">
+                    <div className="plate-header">
+                        <div className="mode-switch" role="group" aria-label="キーボード操作モード">
+                            <button
+                                type="button"
+                                aria-pressed={mode === 'repeat'}
+                                className={`mode-tab mode-repeat ${mode === 'repeat' ? 'is-selected' : ''}`}
+                                onClick={() => {
+                                    blurActiveElement();
+                                    setMode('repeat');
+                                }}
+                            >
+                                <span className="legend-dash" aria-hidden="true" />
+                                連打
+                                {repeatKey && <span className="tab-active-key">{repeatKey.key.toUpperCase()}</span>}
+                            </button>
+                            <button
+                                type="button"
+                                aria-pressed={mode === 'hold'}
+                                className={`mode-tab mode-hold ${mode === 'hold' ? 'is-selected' : ''}`}
+                                onClick={() => {
+                                    blurActiveElement();
+                                    setMode('hold');
+                                }}
+                            >
+                                <span className="legend-solid" aria-hidden="true" />
+                                長押し
+                                {holdKey && <span className="tab-active-key">{holdKey.key.toUpperCase()}</span>}
+                            </button>
+                        </div>
+
+                        <label className={`interval-field ${mode === 'hold' ? 'is-hidden' : ''}`}>
+                            <span className="control-label">間隔</span>
+                            <input
+                                type="number"
+                                value={msecInput}
+                                onChange={(e) => setMsecInput(e.target.value)}
+                                min={MIN_INTERVAL_MS}
+                                max={MAX_INTERVAL_MS}
+                                step={10}
+                                disabled={mode === 'hold'}
+                            />
+                            <span className="unit">ms</span>
+                        </label>
+                    </div>
+
+                    <VirtualKeyboard
+                        mode={mode}
+                        repeatKey={repeatKey}
+                        holdKey={holdKey}
+                        onKeyClick={handleKeyClick}
+                    />
+                </section>
+
+                <aside className="side-column">
+                    <section className="plate mouse-plate">
+                        <div className="plate-header">
+                            <span className="plate-title">マウス連打</span>
+                            <label className="interval-field">
+                                <input
+                                    type="number"
+                                    value={mouseMsecInput}
+                                    onChange={(e) => setMouseMsecInput(e.target.value)}
+                                    min={MIN_INTERVAL_MS}
+                                    max={MAX_INTERVAL_MS}
+                                    step={10}
+                                    aria-label="マウス連打間隔（ミリ秒）"
+                                />
+                                <span className="unit">ms</span>
+                            </label>
+                        </div>
+
+                        <div className="mouse-actions">
+                            {renderMouseButton('left', '左クリック')}
+                            {renderMouseButton('right', '右クリック')}
+                        </div>
+                    </section>
+
+                    <button
+                        type="button"
+                        className={`stop-all-btn ${hasActive ? 'is-armed' : ''}`}
+                        onClick={handleAllStop}
+                    >
+                        <span>すべて停止</span>
+                        <kbd className="stop-kbd">{stopKeyLabel}</kbd>
+                    </button>
+                </aside>
+            </main>
         </div>
     );
 }
